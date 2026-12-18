@@ -46,6 +46,31 @@ Used for real work, it fails:
 * **Contamination.** The register had been fitted partly on relation answers that are also used in the tests
   (ChatGPT's catch).
 
+## Second run (Dec 18 2026, same folder, `procedures.txt` overwritten): what it showed
+
+* **The learned registers carry "what to say", not "what it is".** Both pass copy at 1.00, and both collapse as
+  soon as a computed answer is fed back: iterated next scored 0.92 at k=1 and 0.00 at k=2. Copying is a degenerate
+  test: any state that makes the model say X passes it. The likely failure, not yet verified per task, is that the
+  re-entered state makes the next frame repeat X instead of operating on X.
+* **The register trained for use kept step 0.** Validation never improved, so it is the ridge register again. That
+  arm is untested, not refuted.
+* **The word's own slot state works.** The oracle register means: take the top token and write that word's true
+  state in the slot. With it, iterated next on the fit sequences went 0.75, 0.79, 0.67, 0.71, 0.65, 0.73 for k = 1..6,
+  as good as text (0.92 → 0.59) and as good as one pass of prompting (0.83 → 0.68). So snapping the result onto the
+  word manifold, with no text decoded, is the register that works here.
+* **Equivalence is low even for the oracle slot.** A single slot at block 8 gives the same next token as the word
+  written as text only 55% of the time under next and 62% under opposite (on nouns, where next is ill-defined, so this
+  is a noisy measure).
+* **Iteration does not beat asking directly.** The fixed one-pass baselines:
+  * fit sequences: 0.83 → 0.68
+  * held-out sequences: 0.55 → 0.17
+
+  Iterated text is no better.
+* **Counting failed.** The loop only works at k=1, because the register dies after that. The latent stop is near zero.
+* **The compiled next (plunk) works on its own families, with no examples in the frame.** It scored 0.88 → 0.55 over
+  six steps through text, on 4.4% top-token change on unseen text. It scored 0 on letters, planets and notes. All its
+  fit families were calendar or counting sequences (Gemini's point), so this does not yet separate domain from method.
+
 ## What changed after it (this code)
 
 * **The one-pass baselines are fixed.**
