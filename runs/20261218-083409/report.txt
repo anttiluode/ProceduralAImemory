@@ -1,0 +1,18 @@
+Each operation's block was chosen on validation families. Test families were never used for anything else.
+
+op        block journey | outside: mean learn oracle | narrow (v2) | wide | wide + null-space | wide, closed form | LoRA | random patch
+opposite    17  0.88   |  0.82 0.94 0.88  | 0.65 | 0.65 | 0.65 | 0.65 | 0.82 | 0.00
+capital     18  0.97   |  0.95 0.90 1.00  | 0.86 | 0.52 | 0.52 | 0.52 | 0.90 | 0.00
+female      18  0.70   |  0.58 0.58 0.53  | 0.63 | 0.58 | 0.58 | 0.58 | 0.42 | 0.00
+past        18  1.00   |  0.95 0.95 0.95  | 0.90 | 0.86 | 0.86 | 0.86 | 0.95 | 0.00
+young       17  0.56   |  0.72 0.67 0.61  | 0.50 | 0.33 | 0.33 | 0.33 | 0.22 | 0.00
+kind        18  0.83   |  0.86 0.93 0.93  | 0.93 | 0.79 | 0.79 | 0.79 | 0.93 | 0.00
+
+What else changed (text never shown to any compile; facts in ordinary phrasing):
+  narrow (v2)        KL/token 2.9e-01, top token unchanged 0.774, facts 0.67 (before 0.80), worst wrong cue 0.24, few-shot 0.84
+  wide               KL/token 1.4e-01, top token unchanged 0.841, facts 0.73 (before 0.80), worst wrong cue 0.29, few-shot 0.81
+  wide + null-space  KL/token 1.4e-01, top token unchanged 0.841, facts 0.73 (before 0.80), worst wrong cue 0.29, few-shot 0.81
+  wide, closed form  KL/token 1.4e-01, top token unchanged 0.841, facts 0.73 (before 0.80), worst wrong cue 0.29, few-shot 0.81
+  LoRA               KL/token 5.4e-03, top token unchanged 0.974, facts 0.80 (before 0.80), worst wrong cue 0.90, few-shot 0.83
+  random patch       KL/token 6.4e-01, top token unchanged 0.626, facts 0.53 (before 0.80), worst wrong cue 0.00, few-shot 0.58
+  removing the patches restores the model exactly: True

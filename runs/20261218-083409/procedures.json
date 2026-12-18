@@ -1,0 +1,279 @@
+{
+ "register": {
+  "source_block": 20,
+  "ridge": 0.01,
+  "trained_on": 2823,
+  "validation_words": 375,
+  "copy_through_register": 1.0,
+  "copy_through_oracle_slot": 1.0,
+  "copy_as_text": 1.0,
+  "table": {
+   "20/0.001": 0.9946666666666667,
+   "20/0.01": 1.0,
+   "20/0.1": 1.0,
+   "24/0.001": 0.9973333333333333,
+   "24/0.01": 1.0,
+   "24/0.1": 1.0,
+   "27/0.001": 0.9973333333333333,
+   "27/0.01": 0.9973333333333333,
+   "27/0.1": 1.0
+  }
+ },
+ "compositions": {
+  "opposite twice": {
+   "text": 0.775,
+   "register": 0.65,
+   "oracle register": 0.825,
+   "one pass (prompting the whole composition)": 1.0,
+   "examples": [
+    "big -> large",
+    "tall -> long",
+    "wide -> wide",
+    "thick -> thick"
+   ]
+  },
+  "young of female": {
+   "text": 0.8,
+   "register": 0.3,
+   "oracle register": 0.7,
+   "one pass (prompting the whole composition)": 0.6,
+   "examples": [
+    "bull -> calf",
+    "rooster -> chick",
+    "stallion -> foal",
+    "ram -> lamb"
+   ]
+  },
+  "past of opposite": {
+   "text": 0.9,
+   "register": 0.05,
+   "oracle register": 0.75,
+   "one pass (prompting the whole composition)": 0.6,
+   "examples": [
+    "buy -> sold",
+    "give -> took",
+    "win -> lost",
+    "come -> went"
+   ]
+  },
+  "opposite of past": {
+   "text": 0.7,
+   "register": 0.4,
+   "oracle register": 0.6,
+   "one pass (prompting the whole composition)": 0.65,
+   "examples": [
+    "buy -> sold",
+    "give -> took",
+    "win -> lost",
+    "come -> went"
+   ]
+  },
+  "kind of capital": {
+   "text": 0.9148936170212766,
+   "register": 1.0,
+   "oracle register": 0.9361702127659575,
+   "one pass (prompting the whole composition)": 1.0,
+   "examples": [
+    "France -> city",
+    "Germany -> city",
+    "Italy -> city",
+    "Spain -> city"
+   ]
+  }
+ },
+ "compositions with patches": {
+  "opposite twice": {
+   "text": 0.45,
+   "register": 0.0,
+   "oracle register": 0.375,
+   "examples": [
+    "big -> large",
+    "tall -> zor",
+    "wide -> wide",
+    "thick -> thick"
+   ]
+  },
+  "young of female": {
+   "text": 0.5,
+   "register": 0.0,
+   "oracle register": 0.1,
+   "examples": [
+    "bull -> bull",
+    "rooster -> hen",
+    "stallion -> foal",
+    "ram -> ram"
+   ]
+  },
+  "past of opposite": {
+   "text": 0.4,
+   "register": 0.0,
+   "oracle register": 0.45,
+   "examples": [
+    "buy -> sold",
+    "give -> took",
+    "win -> lost",
+    "come -> went"
+   ]
+  },
+  "opposite of past": {
+   "text": 0.15,
+   "register": 0.0,
+   "oracle register": 0.2,
+   "examples": [
+    "buy -> sold",
+    "give -> not",
+    "win -> lost",
+    "come -> not"
+   ]
+  },
+  "kind of capital": {
+   "text": 0.0,
+   "register": 0.2553191489361702,
+   "oracle register": 0.06382978723404255,
+   "examples": [
+    "France -> item",
+    "Germany -> item",
+    "Italy -> name",
+    "Spain -> name"
+   ]
+  }
+ },
+ "sequences": {
+  "all families": {
+   "one pass (prompting)": {
+    "1": 0.0,
+    "2": 0.0,
+    "3": 0.0,
+    "4": 0.0,
+    "5": 0.0,
+    "6": 0.0
+   },
+   "iterated, text": {
+    "1": 0.7391304347826086,
+    "2": 0.6521739130434783,
+    "3": 0.5333333333333333,
+    "4": 0.4772727272727273,
+    "5": 0.38095238095238093,
+    "6": 0.375
+   },
+   "iterated, register": {
+    "1": 0.6739130434782609,
+    "2": 0.021739130434782608,
+    "3": 0.0,
+    "4": 0.0,
+    "5": 0.0,
+    "6": 0.0
+   },
+   "tasks": 263
+  }
+ },
+ "counting": {
+  "one pass (prompting)": {
+   "1": 0.0,
+   "2": 0.0,
+   "3": 0.0,
+   "4": 0.0,
+   "5": 0.0,
+   "6": 0.0
+  },
+  "loop until recognised (register)": {
+   "1": 0.6086956521739131,
+   "2": 0.043478260869565216,
+   "3": 0.0,
+   "4": 0.0,
+   "5": 0.0,
+   "6": 0.0
+  },
+  "never stopped": 0.844106463878327
+ },
+ "compiled_next": {
+  "block": 17,
+  "mean_vector_validation_by_block": {
+   "16": 0.5,
+   "17": 0.75,
+   "18": 0.75,
+   "19": 0.75,
+   "20": 0.5
+  },
+  "fit_items": 38,
+  "refine_step_kept": 0,
+  "unseen_text_kl": 0.021516552845820446,
+  "unseen_text_top1_unchanged": 0.9240662076256492,
+  "fit families": {
+   "no patch, text": {
+    "1": 0.0,
+    "2": 0.0,
+    "3": 0.0,
+    "4": 0.0,
+    "5": 0.0,
+    "6": 0.0
+   },
+   "patch, iterated, text": {
+    "1": 0.5833333333333334,
+    "2": 0.5,
+    "3": 0.4166666666666667,
+    "4": 0.4166666666666667,
+    "5": 0.43478260869565216,
+    "6": 0.36363636363636365
+   },
+   "patch, iterated, register": {
+    "1": 0.5833333333333334,
+    "2": 0.0,
+    "3": 0.0,
+    "4": 0.0,
+    "5": 0.0,
+    "6": 0.0
+   },
+   "tasks": 141
+  },
+  "test families": {
+   "no patch, text": {
+    "1": 0.0,
+    "2": 0.0,
+    "3": 0.0,
+    "4": 0.0,
+    "5": 0.0,
+    "6": 0.0
+   },
+   "patch, iterated, text": {
+    "1": 0.0,
+    "2": 0.0,
+    "3": 0.0,
+    "4": 0.0,
+    "5": 0.0,
+    "6": 0.0
+   },
+   "patch, iterated, register": {
+    "1": 0.0,
+    "2": 0.0,
+    "3": 0.0,
+    "4": 0.0,
+    "5": 0.0,
+    "6": 0.0
+   },
+   "tasks": 98
+  }
+ },
+ "minutes": 21.7,
+ "settings": {
+  "model": "Qwen/Qwen3-1.7B",
+  "revision": "70d244cc86ccca08cf5af4e1e306ecf908b1ad5e",
+  "library": "d:\\anttiluode\\ProceduralAImemory\\runs\\20261218-083409\\library.npz",
+  "texts": "d:\\anttiluode\\ProceduralAImemory\\runs\\20261218-083409\\texts.json",
+  "vocab": 3000,
+  "lams": [
+   0.001,
+   0.01,
+   0.1
+  ],
+  "kmax": 6,
+  "per_k": 6,
+  "rank": 4,
+  "refine": 300,
+  "gen_tokens": 48,
+  "no_compile": false,
+  "seed": 0,
+  "tiny": false,
+  "out": "d:\\anttiluode\\ProceduralAImemory\\runs"
+ }
+}

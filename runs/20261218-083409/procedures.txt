@@ -1,0 +1,34 @@
+1. The register (late answer state -> a word's state in a slot at block 8)
+   a held-out word survives the trip: 1.00   (its true state written in the slot: 1.00; as text: 1.00)
+
+2. Compositions (final answer right)
+   composition          text   register  oracle-register  one pass (prompting)
+   opposite twice       0.78   0.65      0.82             1.00
+   young of female      0.80   0.30      0.70             0.60
+   past of opposite     0.90   0.05      0.75             0.60
+   opposite of past     0.70   0.40      0.60             0.65
+   kind of capital      0.91   1.00      0.94             1.00
+   with compiled patches (bare frames, no examples):
+   opposite twice       0.45   0.00      0.38
+   young of female      0.50   0.00      0.10
+   past of opposite     0.40   0.00      0.45
+   opposite of past     0.15   0.00      0.20
+   kind of capital      0.00   0.26      0.06
+
+3. next applied k times (263 tasks, all 8 sequences)
+   one pass (prompting)     k1:0.00 k2:0.00 k3:0.00 k4:0.00 k5:0.00 k6:0.00
+   iterated, text           k1:0.74 k2:0.65 k3:0.53 k4:0.48 k5:0.38 k6:0.38
+   iterated, register       k1:0.67 k2:0.02 k3:0.00 k4:0.00 k5:0.00 k6:0.00
+
+4. How many steps from a to b
+   one pass (prompting)               k1:0.00 k2:0.00 k3:0.00 k4:0.00 k5:0.00 k6:0.00
+   loop until recognised (register)   k1:0.61 k2:0.04 k3:0.00 k4:0.00 k5:0.00 k6:0.00
+   the loop never stopped on 0.84 of tasks
+
+5. Compiled next ('plunk', block 17, no examples in the frame); unseen-text KL 2.2e-02, top token unchanged 0.924
+   [fit families] no patch, text             k1:0.00 k2:0.00 k3:0.00 k4:0.00 k5:0.00 k6:0.00
+   [fit families] patch, iterated, text      k1:0.58 k2:0.50 k3:0.42 k4:0.42 k5:0.43 k6:0.36
+   [fit families] patch, iterated, register  k1:0.58 k2:0.00 k3:0.00 k4:0.00 k5:0.00 k6:0.00
+   [test families] no patch, text             k1:0.00 k2:0.00 k3:0.00 k4:0.00 k5:0.00 k6:0.00
+   [test families] patch, iterated, text      k1:0.00 k2:0.00 k3:0.00 k4:0.00 k5:0.00 k6:0.00
+   [test families] patch, iterated, register  k1:0.00 k2:0.00 k3:0.00 k4:0.00 k5:0.00 k6:0.00

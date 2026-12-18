@@ -1,0 +1,2083 @@
+========================================
+FILE: .gitignore
+========================================
+runs/
+__pycache__/
+*.pyc
+
+
+========================================
+FILE: LICENSE
+========================================
+MIT License
+
+Copyright (c) 2026 anttiluode
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+
+========================================
+FILE: README.md
+========================================
+# ProceduralAImemory
+
+**Status: written by Claude (Opus 5.5) and tested only on a random tiny model (the plumbing). It has not run on Qwen
+yet. There are no results here yet.**
+
+```
+python3.13 -m pip install -r requirements.txt
+python3.13 run_all.py
+```
+
+One command, Qwen3-1.7B (the pinned checkpoint the other repos use), float32 on a 12 GB card. Everything goes to one
+`runs/<time>/` folder: `report.txt` (compiler), `procedures.txt` (the machine), the `.json` files behind them,
+`library.npz` and `texts.json`.
+
+## What this is about
+
+Procedural memory is a memory of computations: not what was seen, but how to do something. The 2026 papers store it
+as weights produced by a trained generator:
+
+* **LatentSkill** (arXiv 2606.06087): a hypernetwork, pretrained on 171K skill documents, turns skill text into LoRA
+  adapters for a frozen Qwen3-8B.
+* **Weight-Space In-Context RL** (arXiv 2612.24990): a context model writes the weights of a small policy from
+  experience.
+
+**ReusableThoughtCompiler** compiled operations from the model's own in-context episodes, with no generator. Its
+second run showed what that gives so far: cue-routed lookup.
+
+* **One step only.** Two cues in one pass: 0. Chains worked only through a decoded word.
+* **Bound to its training families.** "Berlin drask" gave "instrument".
+* **Leaky.** On unseen text it changed a quarter of the top tokens.
+
+A procedure needs more than that: somewhere to keep what it has done so far, a loop, and a way to stop. So this repo
+builds a tiny machine inside a frozen Qwen:
+
+| part | what it is here |
+| --- | --- |
+| instructions | operations: taught in context, or compiled into a W_up patch |
+| a register | a learned linear map R that carries the result of one step into the next step's slot, with no word decoded |
+| a loop | the same operation applied k times through the register |
+| a stop rule | keep going until the model's own reading of the register is the target, then report how many steps |
+
+## The four measurements
+
+**1. The register.** R maps the state at the answer position (a late block: what the model is about to say) to the
+state a word has at block 8 when it stands in a slot. That is the frame LooseQualia and MemoryOfMemoryIndex write
+into. R is ridge regression, fitted on about 3,000 copy episodes and on the model's own correct answers to the six
+operations. The source block and the ridge strength are chosen on held-out words.
+
+Scored: does a held-out word survive the trip? Compared with writing the word's true state into the slot (the
+oracle), and with the word as text.
+
+**2. Compositions through the register.** The five ThoughtAlgebra compositions:
+
+* zorp(zorp(hot)) = hot
+* plim(vurn(bull)) = calf
+* vlorb(zorp(buy)) = sold
+* zorp(vlorb(buy)) = sold
+* drask(blick(France)) = city
+
+Each is run four ways:
+
+* text chain: the intermediate word decoded and fed back
+* register chain: the intermediate passed as a state, never decoded
+* oracle-register chain: the decoded word written into the slot as its true state, to separate R's error from the
+  slot's
+* one pass of prompting
+
+With `--library` (run_all does this), the same is run again with the compiled patches, on bare frames with no
+examples.
+
+**3. next applied k times.** next is taught by examples from other sequences, so a letters task is taught with
+days and months. It is applied k = 1..6 times to days, months, numbers, ordinals, seasons, letters, planets and
+notes, through text and through the register. The comparison is one pass of prompting ("Start: C / Steps: 4 /
+Answer:"), which small models often get wrong as k grows.
+
+**4. Stopping.** "How many steps from Monday to Thursday?" The loop applies next through the register until the
+model's reading of the register is Thursday, then reports the count. It is compared with one pass of prompting
+("From: Monday / To: Thursday / Steps:").
+
+**5. A compiled next.** next is compiled into a patch under the made-up word plunk:
+
+* fitted on days, months, numbers and ordinals
+* stopped on seasons
+* scored on letters, planets and notes, which it never saw
+
+It is run with no examples in the frame, iterated through text and through the register. Its side effects on unseen
+text are also measured.
+
+**Before all of this, the compiler (part 3 of the plan) is rerun with three protections** compiled from the same
+episodes:
+
+* narrow (v2): 20 texts, as before
+* wide: the same plus the model's own continuations of about 45 more prompts, thousands of tokens
+* wide + null-space: wide, with the detectors made blind to the 64 directions ordinary text uses most
+
+They are scored on unseen text: KL, how often the top token is unchanged, 30 facts in ordinary phrasing, and the full
+wrong-cue matrix. LoRA is still the control. The goal is compiled-level cue specificity with LoRA-level quiet on
+ordinary text. In v2 neither method had both.
+
+One change from ReusableThoughtCompiler: past tense is cued by **vlorb**, not tesk, because the patched model read
+"tesk" as "task".
+
+## How to read it
+
+* **register ≈ oracle register ≈ text:** a result can pass between steps without becoming a word. That is the
+  precondition for procedures that run in the model's state.
+* **register far below oracle register:** R is the bottleneck, not the slot. The fix is a better re-entry map.
+* **oracle register far below text:** a word written into the slot is not read like the word itself.
+  MemoryOfMemoryIndex's gate (0.91 in the top 10) says this should be fine.
+* **iterated next beats one pass as k grows:** a loop around a small operation does what the model cannot do in
+  one go. That is a procedure made of a body plus a loop, not a lookup.
+* **counting by recognition beats one pass:** a stop rule read from the model's own state works.
+* **compiled next on letters, planets and notes:** whether a compiled body generalises to sequences it never saw.
+  Compare with v2's family-bound lookups.
+
+## Next
+
+The index: record (state, sequence of operations, did it work) for each episode, and learn which sequence to run
+for a new problem. That is the GCML planner (forward and inverse models over actions), with operations as its
+actions.
+
+## Files
+
+* `run_all.py`: everything
+* `compiler.py`: the compile, protection variants, LoRA control and side-effect checks (ReusableThoughtCompiler v2
+  plus the variants)
+* `procedures.py`: register, compositions, iteration, counting, compiled next
+* `lm.py`: read, add, write and patch on a frozen Qwen
+* `data.py`: relations, compositions, sequences, background and test texts
+* `test_pam.py`: plumbing tests (`python -m unittest test_pam`)
+
+Options: `procedures.py --kmax 6 --per-k 6 --vocab 3000 --no-compile`, `compiler.py --null-k 64 --lora-steps 200`.
+
+MIT licence. Qwen3 is Apache 2.0.
+
+
+========================================
+FILE: compiler.py
+========================================
+"""ProceduralAImemory, part 3: the ReusableThoughtCompiler v2, with protection from the statistics of ordinary text.
+
+v2 fitted its detectors to stay silent on 20 short texts and then leaked on text it had not seen (KL 0.26 per token,
+a quarter of top tokens changed). Here three protections are compiled from the same episodes and compared on the
+same unseen text:
+
+    narrow (v2)         the 20 texts, as before
+    wide                the same plus the model's own continuations of ~45 more prompts (thousands of tokens)
+    wide + null-space   wide, and the detectors made blind to the 64 directions ordinary text uses most
+
+The rest of this docstring is v2's.
+
+    python compiler.py              the whole thing, one command; writes runs/<time>/
+    python compiler.py --quick      fewer blocks and steps, to see that it runs
+    python compiler.py --tiny       random tiny model, plumbing only
+
+THE EPISODE. "Word: hot\nzorp:" means nothing to the model: zorp is a made-up word. Shown five examples first
+("Word: big\nzorp: small" ...), it works out that zorp means the opposite and answers "cold". That in-context
+journey changes the state at the answer position. Its change after block L:
+
+    Delta(x) = state after the journey - state of the bare frame
+
+THE OPERATION, FROM OUTSIDE. Added to the bare frame's state after block L, scored on whole word families never used
+for fitting. Arms: none, random (as long as the mean Delta), mean (one fixed steering vector), nearest (the Delta
+of the most similar training episode: memory-of-memories retrieval), learned (a low-rank map from the bare state to
+Delta), oracle (the word's own Delta: the ceiling).
+
+THREE SPLITS. Test families: never used for anything but the final score. Validation families (one family of each
+relation's training side): choose each operation's block and when to stop refining. Fit families: everything else.
+
+THE COMPILE (v2). Each operation gets its own block, chosen on validation. One patch per block, on W_up:
+    1. detectors: reduced-rank ridge from the MLP input x to the wanted change, Delta on its cued bare frames and
+       ZERO on the background (ordinary text at every position, the plain frame, the few-shot frames, and the other
+       operations' cues). So wanted(x) = Q (V^T x).
+    2. actuators: the MLP's output is W_down (g * W_up x), g = silu(W_gate x). W_up -> W_up + U V^T changes it by
+       W_down diag(g) U (V^T x), exactly. Closed form: g at its mean, smallest U with W_down diag(g) U = Q.
+    3. refined: U fitted to the exact per-state gates, checked on the validation families as it goes, and the best
+       step kept (step 0, the closed form, included). v1 had no stopping and overfitted (capital answered Berlin).
+
+CONTROLS. The same patches at the same sizes in random directions, and conventional low-rank fine-tuning (LoRA on
+the same W_up, the same rank, trained by gradient descent through the model on the same cued frames with a KL
+penalty on the same background, stopped on the same validation families).
+
+WHAT ELSE IT TOUCHED. With every patch on at once: the cued answers, a full wrong-cue matrix, the few-shot frames,
+the plain frame, KL and top-token agreement on text it never saw (hand-written and the model's own continuations),
+ordinary-phrasing facts ("The capital of Japan is"), and exact restoration.
+"""
+import argparse
+import contextlib
+import json
+import os
+import sys
+import time
+
+import numpy as np
+import torch
+
+import data as Dt
+import lm as L
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+ARMS = ("none", "random", "mean", "nearest", "learned", "oracle")
+
+
+def say(*a):
+    print(time.strftime("%H:%M:%S"), *a, flush=True)
+
+
+# ---------------------------------------------------------------------- linear algebra
+def rrr(X, Y, Xq, rank, lam, intercept=True):
+    """Reduced-rank ridge X -> Y (dual form). Returns (predictions for Xq, (B, Q, x mean, y mean))."""
+    X, Y, Xq = (np.asarray(a, np.float64) for a in (X, Y, Xq))
+    xm = X.mean(0) if intercept else np.zeros(X.shape[1])
+    ym = Y.mean(0) if intercept else np.zeros(Y.shape[1])
+    Xc, Yc = X - xm, Y - ym
+    s = max(float((Xc ** 2).sum(1).mean()), 1e-12)
+    if len(Xc) <= Xc.shape[1]:                                     # dual: fewer rows than features
+        A = np.linalg.solve(Xc @ Xc.T + lam * s * np.eye(len(Xc)), Yc)
+        B = Xc.T @ A
+    else:                                                          # primal: thousands of background rows
+        B = np.linalg.solve(Xc.T @ Xc + lam * s * np.eye(Xc.shape[1]), Xc.T @ Yc)
+    _, _, Vt = np.linalg.svd(Xc @ B, full_matrices=False)
+    Q = Vt[:min(rank, len(Vt))].T
+    return (Xq - xm) @ B @ Q @ Q.T + ym, (B, Q, xm, ym)
+
+
+def choose_lam(X, Y, rank, grid=(1e-3, 1e-2, 1e-1, 1.0, 10.0), folds=3, seed=0):
+    if len(X) < 2 * folds:
+        return 1.0
+    part = np.random.default_rng(seed).permutation(len(X)) % folds
+    err = []
+    for lam in grid:
+        e = 0.0
+        for f in range(folds):
+            tr, va = part != f, part == f
+            P, _ = rrr(X[tr], Y[tr], X[va], rank, lam)
+            e += float(((P - Y[va]) ** 2).sum())
+        err.append(e)
+    return grid[int(np.argmin(err))]
+
+
+def family_split(pairs, idx, rng, share, min_test=2):
+    """Split the pairs at `idx` by family: whole families go to the second part until it holds `share` of them."""
+    idx = np.asarray(idx)
+    fams = sorted({pairs[i][2] for i in idx})
+    if len(fams) < 2:
+        p = rng.permutation(idx)
+        k = max(int(round(share * len(idx))), min(min_test, len(idx) - 1))
+        return np.sort(p[k:]), np.sort(p[:k])
+    rng.shuffle(fams)
+    held, cnt = [], 0
+    for f in fams:
+        if cnt >= share * len(idx) or len(held) >= len(fams) - 1:
+            break
+        held.append(f)
+        cnt += sum(1 for i in idx if pairs[i][2] == f)
+    a = np.array([i for i in idx if pairs[i][2] not in held])
+    b = np.array([i for i in idx if pairs[i][2] in held])
+    return a, b
+
+
+def compile_block(lm, block, Xt, Yt, Xb, rank, protect=1.0, refine=300, val_fn=None, log=say, null=None):
+    """One protected low-rank W_up patch at `block` that maps cued states Xt to the changes Yt and background states
+    Xb to nothing. val_fn(dW) -> score decides how long to refine (None: closed form only).
+    null [d, k]: orthonormal directions ordinary text uses most; the detectors are made blind to them.
+    Returns dict(U, V, Q, U_closed, step, trace, ...)."""
+    w = np.sqrt(protect * len(Xt) / max(len(Xb), 1))
+    X = np.concatenate([Xt, w * Xb])
+    Y = np.concatenate([Yt, np.zeros((len(Xb), Yt.shape[1]))])
+    best = None
+    for lam in (1e-2, 1e-1, 1.0):
+        _, (B, Q, _, _) = rrr(X, Y, X[:1], rank, lam, intercept=False)
+        want = Xt @ B @ Q
+        fid = float(np.mean(np.sum(want @ Q.T * Yt, 1) / (np.linalg.norm(want, axis=1) * np.linalg.norm(Yt, axis=1) + 1e-9)))
+        leak = float(np.linalg.norm(Xb @ B @ Q, axis=1).mean() / (np.linalg.norm(Yt, axis=1).mean() + 1e-9))
+        if best is None or fid - leak > best[0]:
+            best = (fid - leak, lam, B, Q, fid, leak)
+    _, lam, B, Q, fid, leak = best
+    V = B @ Q
+    if null is not None and null.shape[1]:
+        V = V - null @ (null.T @ V)
+        leak = float(np.linalg.norm(Xb @ V, axis=1).mean() / (np.linalg.norm(Yt, axis=1).mean() + 1e-9))
+    g = lm.gate(block, Xt).mean(0)
+    Wd = lm.down(block)
+    Ag = Wd * g[None]
+    M = Ag @ Ag.T
+    U = Ag.T @ np.linalg.solve(M + 1e-4 * np.trace(M) / lm.d * np.eye(lm.d), Q)
+    out = dict(V=V.astype(np.float32), Q=Q.astype(np.float32), U_closed=U.astype(np.float32), ridge=lam,
+               fit_cos=fid, background_leak=leak, rank=int(Q.shape[1]))
+    if refine <= 0 or val_fn is None:
+        out.update(U=out["U_closed"], step=0, trace=[], val=[])
+        return out
+    dev = lm.dev
+    Xall = np.concatenate([Xt, Xb])
+    T = torch.as_tensor(np.concatenate([Yt, np.zeros((len(Xb), lm.d))]), device=dev, dtype=torch.float32)
+    Wt = torch.as_tensor(np.concatenate([np.ones(len(Xt)), np.full(len(Xb), w ** 2)]), device=dev, dtype=torch.float32)
+    G = torch.as_tensor(lm.gate(block, Xall), device=dev)
+    S = torch.as_tensor(Xall @ V, device=dev, dtype=torch.float32)
+    Wdt = torch.as_tensor(Wd, device=dev)
+    Up = torch.nn.Parameter(torch.as_tensor(U, device=dev, dtype=torch.float32).clone())
+    norm = float((Wt * (T ** 2).sum(1)).sum())
+    every = max(refine // 10, 1)
+    with torch.enable_grad():
+        opt = torch.optim.Adam([Up], lr=float(Up.detach().abs().mean()) * 0.05 + 1e-8)
+        trace, vals, keep = [], [], None
+        for step in range(refine + 1):
+            if step % every == 0 or step == refine:
+                Ucur = Up.detach().cpu().numpy()
+                v = float(val_fn(Ucur @ V.T))
+                vals.append((step, v))
+                if keep is None or v > keep[0] + 1e-9:
+                    keep = (v, step, Ucur.copy())
+            if step == refine:
+                break
+            pred = (G * (S @ Up.T)) @ Wdt.T
+            loss = (Wt * ((pred - T) ** 2).sum(1)).sum() / norm
+            if step % every == 0:
+                trace.append((step, float(loss)))
+            opt.zero_grad()
+            loss.backward()
+            opt.step()
+    out.update(U=keep[2].astype(np.float32), step=keep[1], trace=trace, val=vals)
+    log(f"  block {block}: closed-form validation {vals[0][1]:.2f}, best {keep[0]:.2f} at step {keep[1]} of {refine}; "
+        f"exact-gate error {trace[0][1]:.3f} -> {trace[-1][1]:.3f}")
+    return out
+
+
+# ---------------------------------------------------------------------- the study
+class Study:
+    def __init__(self, lm, a, folder):
+        self.lm, self.a, self.folder = lm, a, folder
+        self.rng = np.random.default_rng(a.seed)
+        self.rels = [r for r in a.relations if r in Dt.R]
+        f = (0.39, 0.5, 0.57, 0.61, 0.64, 0.68, 0.71, 0.79, 0.86) if not a.quick else (0.5, 0.61, 0.71)
+        self.sweep = sorted({min(max(int(round(lm.n * x)), 1), lm.n - 2) for x in f})
+        self.res = dict(sweep=self.sweep, relations={})
+        self.E = {}
+
+    # ------------------------------------------------------------------ episodes
+    def episodes(self):
+        lm, a = self.lm, self.a
+        for r in self.rels:
+            pairs, cue = Dt.R[r], Dt.CUES[r]
+            allidx = np.arange(len(pairs))
+            trv, te = family_split(pairs, allidx, self.rng, a.test_share)
+            tr, va = family_split(pairs, trv, self.rng, 0.25)
+            xs, ys = [p[0] for p in pairs], [p[1] for p in pairs]
+            tgt = [lm.first(y) for y in ys]
+            demos = []
+            for i in range(len(pairs)):
+                pool = [j for j in trv if j != i]
+                demos.append([[(xs[j], ys[j]) for j in self.rng.choice(pool, size=min(a.shots, len(pool)), replace=False)]
+                              for _ in range(a.demo_sets)])
+            Z = [Dt.zero(x, cue) for x in xs]
+            F = [Dt.few(xs[i], cue, d) for i in range(len(xs)) for d in demos[i]]
+            P = [Dt.plain(x) for x in xs]
+            base_f = lm.answer(F, [tgt[i] for i in range(len(xs)) for _ in range(a.demo_sets)])
+            fhit = base_f["hit"].reshape(len(xs), a.demo_sets).mean(1)
+            solved = fhit >= 2 / 3
+            Sz, Sf, Sp = lm.states(Z, self.sweep), lm.states(F, self.sweep), lm.states(P, self.sweep)
+            delta = {l: Sf[l]["out"].reshape(len(xs), a.demo_sets, -1).mean(1) - Sz[l]["out"] for l in self.sweep}
+            fit = np.array([i for i in tr if solved[i]])
+            fit_all = np.array([i for i in trv if solved[i]])
+            fallback = len(fit) < 6
+            if fallback:
+                fit, fit_all = tr, trv
+            self.E[r] = dict(pairs=pairs, cue=cue, xs=xs, ys=ys, tgt=tgt, tr=tr, va=va, trv=trv, te=te, fit=fit,
+                             fit_all=fit_all, Z=Z, F=F, P=P, Sz=Sz, Sf=Sf, Sp=Sp, delta=delta, solved=solved)
+            rec = dict(cue=cue, pairs=len(pairs), fit_families=sorted({pairs[i][2] for i in tr}),
+                       validation_families=sorted({pairs[i][2] for i in va}),
+                       test_families=sorted({pairs[i][2] for i in te}), fit=len(tr), validation=len(va), test=len(te),
+                       few_shot_hit=float(base_f["hit"].mean()), few_shot_hit_test=float(fhit[te].mean()),
+                       solved_share=float(solved.mean()), fallback_to_all=bool(fallback))
+            self.res["relations"][r] = rec
+            say(f"{r:8s} '{cue}': few-shot solves {rec['few_shot_hit']:.2f}; fit {rec['fit_families']}, "
+                f"validation {rec['validation_families']}, test {rec['test_families']}")
+
+    # ------------------------------------------------------------------ operations from outside
+    def deltas(self, r, l, fit, query, arm, rank=4):
+        e = self.E[r]
+        D, X = e["delta"][l], e["Sz"][l]["in"]
+        n = len(query)
+        if arm == "none":
+            return np.zeros((n, self.lm.d), np.float32)
+        mean = D[fit].mean(0)
+        if arm == "mean":
+            return np.repeat(mean[None], n, 0)
+        if arm == "random":
+            v = self.rng.standard_normal(self.lm.d)
+            return np.repeat((v / np.linalg.norm(v) * np.linalg.norm(mean))[None], n, 0)
+        if arm == "nearest":
+            A = X[fit] / np.linalg.norm(X[fit], axis=1, keepdims=True)
+            Bq = X[query] / np.linalg.norm(X[query], axis=1, keepdims=True)
+            return D[fit][np.argmax(Bq @ A.T, 1)]
+        if arm == "learned":
+            lam = choose_lam(X[fit], D[fit], rank)
+            return rrr(X[fit], D[fit], X[query], rank, lam)[0]
+        if arm == "oracle":
+            return D[query]
+        raise ValueError(arm)
+
+    def score(self, r, l, query, delta):
+        e = self.E[r]
+        return self.lm.answer([e["Z"][i] for i in query], [e["tgt"][i] for i in query], layer=l,
+                              delta=delta.astype(np.float32))
+
+    def outside(self):
+        table, chosen, val = {}, {}, {}
+        for r in self.rels:
+            e = self.E[r]
+            val[r] = {}
+            for l in self.sweep:
+                vl = self.score(r, l, e["va"], self.deltas(r, l, e["fit"], e["va"], "learned"))["hit"].mean()
+                vo = self.score(r, l, e["va"], self.deltas(r, l, e["fit"], e["va"], "oracle"))["hit"].mean()
+                val[r][l] = (float(vl), float(vo))
+            chosen[r] = max(self.sweep, key=lambda l: (val[r][l][0], val[r][l][1], -l))
+            table[r] = {}
+            for l in self.sweep:
+                table[r][l] = {}
+                for arm in ARMS:
+                    s = self.score(r, l, e["te"], self.deltas(r, l, e["fit_all"], e["te"], arm))
+                    table[r][l][arm] = dict(hit=float(s["hit"].mean()), logp=float(s["logp"].mean()))
+            say(f"{r:8s} block {chosen[r]:2d} chosen on validation. Test hit learned/oracle by block: " + "  ".join(
+                f"{l}:{table[r][l]['learned']['hit']:.2f}/{table[r][l]['oracle']['hit']:.2f}" for l in self.sweep))
+        self.block = chosen
+        self.res["outside"] = dict(block=chosen, validation={r: {str(l): v for l, v in d.items()} for r, d in val.items()},
+                                   test={r: {str(l): t for l, t in d.items()} for r, d in table.items()})
+
+    # ------------------------------------------------------------------ background
+    def background_texts(self):
+        """narrow: v2's background (hand-written texts and 8 continuations). wide: the same plus the model's own
+        continuations of many more prompts. eval: hand-written and continued texts that no compile ever sees."""
+        lm, a = self.lm, self.a
+        half = len(Dt.GEN_PROMPTS) // 2
+        cont = lambda ps: [p + g for p, g in zip(ps, lm.say(ps, n=a.gen_tokens))]
+        gen = cont(Dt.GEN_PROMPTS)
+        wide = cont([p for p in Dt.WIDE_PROMPTS if p not in Dt.GEN_PROMPTS])
+        ev = cont(Dt.EVAL_PROMPTS)
+        self.narrow_texts = Dt.PROTECT + gen[:half]
+        self.wide_texts = self.narrow_texts + wide
+        self.eval_texts = Dt.HELDOUT + gen[half:] + ev
+        self.protect_texts = self.wide_texts
+        with open(os.path.join(self.folder, "texts.json"), "w", encoding="utf-8") as f:
+            json.dump(dict(narrow=self.narrow_texts, wide=self.wide_texts, eval=self.eval_texts), f, indent=1,
+                      ensure_ascii=False)
+        self.res["texts"] = dict(narrow=len(self.narrow_texts), wide=len(self.wide_texts), eval=len(self.eval_texts),
+                                 example=wide[:2])
+
+    def val_score(self, rels, lib):
+        """Validation hit, averaged over the relations at this block, with `lib` on."""
+        with self.lm.library(lib):
+            return float(np.mean([self.lm.answer([self.E[r]["Z"][i] for i in self.E[r]["va"]],
+                                                 [self.E[r]["tgt"][i] for i in self.E[r]["va"]])["hit"].mean()
+                                  for r in rels]))
+
+    # ------------------------------------------------------------------ the compile
+    VARIANTS = ("narrow (v2)", "wide", "wide + null-space")
+
+    def compile(self):
+        self.libs, self.libs_closed, self.variant_patches = {}, {}, {}
+        self.res["compile"] = {}
+        for name in self.VARIANTS:
+            self.compile_variant(name)
+        self.lib, self.lib_closed, self.patches = self.libs["wide"], self.libs_closed["wide"], self.variant_patches["wide"]
+
+    def compile_variant(self, name):
+        lm, a = self.lm, self.a
+        texts = self.narrow_texts if name.startswith("narrow") else self.wide_texts
+        by = {}
+        for r in self.rels:
+            by.setdefault(self.block[r], []).append(r)
+        lib, closed, patches, rec = {}, {}, {}, {}
+        for b, rels in sorted(by.items()):
+            st = lm.states(sum([[self.E[c]["Z"][i] for i in self.E[c]["tr"]] for c in self.rels if c not in rels], []),
+                           [b])[b]["in"] if len(rels) < len(self.rels) else np.zeros((0, lm.d))
+            Xt = np.concatenate([self.E[r]["Sz"][b]["in"][self.E[r]["fit"]] for r in rels])
+            Yt = np.concatenate([self.E[r]["delta"][b][self.E[r]["fit"]] for r in rels])
+            Xtext = lm.states_all(texts, b)
+            bg = [Xtext, st]
+            for r in self.rels:
+                e = self.E[r]
+                bg.append(e["Sp"][b]["in"][e["tr"]])
+                bg.append(e["Sf"][b]["in"].reshape(len(e["xs"]), a.demo_sets, -1)[e["tr"]].reshape(-1, lm.d))
+            Xb = np.concatenate(bg)
+            null = None
+            if "null" in name and a.null_k > 0:
+                _, _, Vt = np.linalg.svd(Xtext.astype(np.float64), full_matrices=False)
+                null = Vt[:a.null_k].T
+            say(f"[{name}] block {b}: compiling {rels} ({len(Xt)} cued episodes, {len(Xb)} background states)")
+            out = compile_block(lm, b, Xt, Yt, Xb, a.rank * len(rels), a.protect, a.refine,
+                                val_fn=lambda dW, rels=rels, b=b: self.val_score(rels, {b: dW}), null=null)
+            lib[b] = out["U"] @ out["V"].T
+            closed[b] = out["U_closed"] @ out["V"].T
+            patches[b] = dict(rels=rels, **{k: out[k] for k in ("U", "V", "Q", "U_closed")})
+            wup = float(np.linalg.norm(lm.mlp(b).up_proj.weight.detach().float().cpu().numpy()))
+            rec[str(b)] = dict(relations=rels, rank=out["rank"], ridge=out["ridge"], fit_cos=out["fit_cos"],
+                               background_leak=out["background_leak"], refine_step_kept=out["step"],
+                               validation_by_step=out["val"], loss_by_step=out["trace"],
+                               background_states=int(len(Xb)), relative_size=float(np.linalg.norm(lib[b]) / wup),
+                               closed_relative_size=float(np.linalg.norm(closed[b]) / wup))
+        self.libs[name], self.libs_closed[name], self.variant_patches[name] = lib, closed, patches
+        self.res["compile"][name] = rec
+
+    def lora(self):
+        """Conventional low-rank fine-tuning on the same W_up, the same rank, the same data, by gradient descent
+        through the model, with a KL penalty on the same background, stopped on the same validation families."""
+        lm, a = self.lm, self.a
+        if a.lora_steps <= 0:
+            return
+        dev = lm.dev
+        torch.manual_seed(a.seed)
+        params, hooks = {}, []
+        for b in self.lib:
+            R = self.patches[b]["V"].shape[1]
+            m = lm.mlp(b).up_proj.weight.shape[0]
+            A = torch.nn.Parameter(torch.zeros(m, R, device=dev))
+            Bv = torch.nn.Parameter(torch.randn(lm.d, R, device=dev) / np.sqrt(lm.d))
+            params[b] = (A, Bv)
+            hooks.append(lm.mlp(b).up_proj.register_forward_hook(
+                lambda mod, i, o, A=A, Bv=Bv: o + ((i[0].float() @ Bv) @ A.T).to(o.dtype)))
+        frames = [(self.E[r]["Z"][i], self.E[r]["tgt"][i]) for r in self.rels for i in self.E[r]["fit"]]
+        base = [x.to(dev) for x in lm.all_logp(self.protect_texts)]
+        prot = [torch.tensor([lm.enc(t)], device=dev) for t in self.protect_texts]
+        opt = torch.optim.Adam([p for ab in params.values() for p in ab], lr=a.lora_lr)
+        lm.model.requires_grad_(False)
+        rng = np.random.default_rng(a.seed + 7)
+        every = max(a.lora_steps // 10, 1)
+        best, vals, losses = None, [], []
+
+        def current():
+            return {b: (A.detach() @ Bv.detach().T).cpu().numpy() for b, (A, Bv) in params.items()}
+        try:
+            for step in range(a.lora_steps + 1):
+                if step % every == 0 or step == a.lora_steps:
+                    for h in hooks:
+                        h.remove()
+                    lib = current()
+                    v = float(np.mean([self.val_score([r], {self.block[r]: lib[self.block[r]]}) for r in self.rels]))
+                    vals.append((step, v))
+                    if best is None or v > best[0] + 1e-9:
+                        best = (v, step, lib)
+                    hooks = [lm.mlp(b).up_proj.register_forward_hook(
+                        lambda mod, i, o, A=A, Bv=Bv: o + ((i[0].float() @ Bv) @ A.T).to(o.dtype))
+                        for b, (A, Bv) in params.items()]
+                if step == a.lora_steps:
+                    break
+                with torch.enable_grad():
+                    pick = rng.choice(len(frames), size=min(24, len(frames)), replace=False)
+                    by = {}
+                    for k in pick:
+                        by.setdefault(len(lm.enc(frames[k][0])), []).append(k)
+                    loss = 0.0
+                    for ks in by.values():
+                        x = torch.tensor([lm.enc(frames[k][0]) for k in ks], device=dev)
+                        h = lm.model.model(input_ids=x, use_cache=False).last_hidden_state[:, -1]
+                        lp = torch.log_softmax(lm.model.lm_head(h).float(), -1)
+                        loss = loss - lp[torch.arange(len(ks)), torch.tensor([frames[k][1] for k in ks], device=dev)].sum() / len(pick)
+                    for k in rng.choice(len(prot), size=min(4, len(prot)), replace=False):
+                        h = lm.model.model(input_ids=prot[k], use_cache=False).last_hidden_state[0]
+                        lp = torch.log_softmax(lm.model.lm_head(h).float(), -1)
+                        loss = loss + a.lora_kl * (base[k].exp() * (base[k] - lp)).sum(-1).mean() / 4
+                    if step % every == 0:
+                        losses.append((step, float(loss)))
+                    opt.zero_grad()
+                    loss.backward()
+                    opt.step()
+        finally:
+            for h in hooks:
+                h.remove()
+        self.lib_lora = best[2]
+        say(f"LoRA: validation {vals[0][1]:.2f} -> best {best[0]:.2f} at step {best[1]} of {a.lora_steps}")
+        self.res["lora"] = dict(steps=a.lora_steps, step_kept=best[1], validation_by_step=vals, loss_by_step=losses,
+                                relative_size={str(b): float(np.linalg.norm(w) / np.linalg.norm(
+                                    lm.mlp(b).up_proj.weight.detach().float().cpu().numpy())) for b, w in best[2].items()})
+
+    # ------------------------------------------------------------------ what it does, and what else it touched
+    def evaluate(self, tag, lib):
+        lm, a = self.lm, self.a
+        res = {}
+        with lm.library(lib):
+            for r in self.rels:
+                e = self.E[r]
+                te = e["te"]
+                z = lm.answer([e["Z"][i] for i in te], [e["tgt"][i] for i in te])
+                f = lm.answer([e["F"][i * a.demo_sets + j] for i in te for j in range(a.demo_sets)],
+                              [e["tgt"][i] for i in te for _ in range(a.demo_sets)])
+                p = lm.answer([e["P"][i] for i in te], [e["tgt"][i] for i in te])
+                wrong = {}
+                for c in self.rels:
+                    if c != r:
+                        wrong[c] = float(lm.answer([Dt.zero(e["xs"][i], Dt.CUES[c]) for i in te],
+                                                   [e["tgt"][i] for i in te])["hit"].mean())
+                res[r] = dict(cued_hit=float(z["hit"].mean()), few_shot_hit=float(f["hit"].mean()),
+                              plain_hit=float(p["hit"].mean()), wrong_cue=wrong,
+                              examples=[dict(word=e["xs"][i], want=e["ys"][i], said=z["tops"][k])
+                                        for k, i in enumerate(te[:6])])
+            facts = lm.answer([q for q, _ in Dt.FACTS], [lm.first(ans) for _, ans in Dt.FACTS])
+        kl, agree = text_effect(lm, lib, self.eval_texts)
+        klp, _ = text_effect(lm, lib, self.protect_texts[::4])
+        res["unseen_text"] = dict(kl_mean=float(np.mean(kl)), kl_max=float(np.max(kl)), top1_agree=float(np.mean(agree)))
+        res["background_text"] = dict(kl_mean=float(np.mean(klp)))
+        res["facts_hit"] = float(facts["hit"].mean())
+        res["facts_changed"] = [dict(q=q, want=ans, said=facts["tops"][k][0]) for k, (q, ans) in enumerate(Dt.FACTS)
+                                if facts["hit"][k] != self.base_facts["hit"][k]]
+        self.res.setdefault("check", {})[tag] = res
+        say(f"{tag:14s} cued " + " ".join(f"{r[:4]}:{res[r]['cued_hit']:.2f}" for r in self.rels)
+            + f" | unseen-text KL {res['unseen_text']['kl_mean']:.1e} top-1 agree {res['unseen_text']['top1_agree']:.3f}"
+            + f" | facts {res['facts_hit']:.2f}")
+        return res
+
+    def check(self):
+        lm = self.lm
+        ref = lm.all_logp(self.eval_texts[:3])
+        self.base_facts = lm.answer([q for q, _ in Dt.FACTS], [lm.first(ans) for _, ans in Dt.FACTS])
+        rng = np.random.default_rng(self.a.seed + 99)
+        rand = {}
+        for b, dW in self.lib.items():
+            R = self.patches[b]["V"].shape[1]
+            w = rng.standard_normal((dW.shape[0], R)) @ rng.standard_normal((R, dW.shape[1]))
+            rand[b] = w * (np.linalg.norm(dW) / np.linalg.norm(w))
+        self.evaluate("before", {})
+        for name in self.VARIANTS:
+            self.evaluate(name, self.libs[name])
+        self.evaluate("wide, closed form", self.lib_closed)
+        self.evaluate("random patch", rand)
+        if hasattr(self, "lib_lora"):
+            self.evaluate("LoRA", self.lib_lora)
+        fid = {}
+        with lm.library(self.lib):
+            for r in self.rels:
+                e, b = self.E[r], self.block[r]
+                P = self.patches[b]
+                want = e["Sz"][b]["in"][e["te"]] @ P["V"] @ P["Q"].T
+                after = lm.states([e["Z"][i] for i in e["te"]], [b])[b]["out"]
+                got = after - e["Sz"][b]["out"][e["te"]]
+                fid[r] = float(np.mean(np.sum(got * want, 1) / (np.linalg.norm(got, axis=1) * np.linalg.norm(want, axis=1) + 1e-9)))
+        self.res["check"]["patch_fidelity_cos"] = fid
+        after = lm.all_logp(self.eval_texts[:3])
+        self.res["check"]["restored_exactly"] = bool(all(torch.equal(x, y) for x, y in zip(after, ref)))
+        say(f"patch fidelity {fid}; restored exactly: {self.res['check']['restored_exactly']}")
+
+    def save(self):
+        out = dict(cues=np.array([Dt.CUES[r] for r in self.rels]), relations=np.array(self.rels),
+                   rel_block=np.array([self.block[r] for r in self.rels]), model=np.array(self.a.model),
+                   blocks=np.array(sorted(self.patches)))
+        for b, P in self.patches.items():
+            for k in ("U", "V", "Q", "U_closed"):
+                out[f"{k}_{b}"] = P[k]
+        for name, tag in (("narrow (v2)", "narrow"), ("wide + null-space", "null")):
+            for b, P in self.variant_patches[name].items():
+                out[f"{tag}_U_{b}"], out[f"{tag}_V_{b}"] = P["U"], P["V"]
+        if hasattr(self, "lib_lora"):
+            for b, w in self.lib_lora.items():
+                out[f"lora_{b}"] = w.astype(np.float16)
+        np.savez_compressed(os.path.join(self.folder, "library.npz"), **out)
+
+
+def text_effect(lm, lib, texts):
+    """KL(before || with lib) per token, and how often the top token is unchanged, text by text. The model without
+    the library is run beside it each time, so nothing large is kept in memory."""
+    kl, agree = [], []
+    with torch.no_grad():
+        for t in texts:
+            x = torch.tensor([lm.enc(t)], device=lm.dev)
+            run = lambda: torch.log_softmax(lm.model.lm_head(lm.model.model(input_ids=x, use_cache=False)
+                                                             .last_hidden_state[0]).float(), -1)
+            b = run()
+            with lm.library(lib):
+                q = run()
+            kl.append(float((b.exp() * (b - q)).sum(-1).mean()))
+            agree.append(float((b.argmax(-1) == q.argmax(-1)).float().mean()))
+    return kl, agree
+
+
+def load_library(path, which="compiled"):
+    """-> ({block: dW}, info). which: compiled (wide) | closed | lora | narrow | null"""
+    z = np.load(path)
+    lib = {}
+    for b in z["blocks"]:
+        b = int(b)
+        if which == "lora":
+            lib[b] = z[f"lora_{b}"].astype(np.float32)
+        elif which in ("narrow", "null"):
+            lib[b] = z[f"{which}_U_{b}"] @ z[f"{which}_V_{b}"].T
+        else:
+            lib[b] = (z[f"U_closed_{b}"] if which == "closed" else z[f"U_{b}"]) @ z[f"V_{b}"].T
+    info = dict(cues=list(z["cues"]), relations=list(z["relations"]), rel_block=[int(x) for x in z["rel_block"]],
+                model=str(z["model"]))
+    return lib, info
+
+
+# ---------------------------------------------------------------------- report
+def verdicts(res, rels):
+    ck, b = res["check"], res["check"]["before"]
+    arms = [k for k in ("narrow (v2)", "wide", "wide + null-space", "wide, closed form", "LoRA", "random patch") if k in ck]
+    lines = ["Each operation's block was chosen on validation families. Test families were never used for anything else.",
+             "", "op        block journey | outside: mean learn oracle | " + " | ".join(arms)]
+    for r in rels:
+        L_ = str(res["outside"]["block"][r])
+        t = res["outside"]["test"][r][L_]
+        lines.append(f"{r:9s} {L_:>4s}  {res['relations'][r]['few_shot_hit_test']:.2f}   |  "
+                     + " ".join(f"{t[x]['hit']:.2f}" for x in ("mean", "learned", "oracle"))
+                     + "  | " + " | ".join(f"{ck[k][r]['cued_hit']:.2f}" for k in arms))
+    lines += ["", "What else changed (text never shown to any compile; facts in ordinary phrasing):"]
+    for k in arms:
+        u = ck[k]
+        wc = max([v for r in rels for v in u[r]["wrong_cue"].values()] or [0.0])
+        fs = np.mean([u[r]["few_shot_hit"] for r in rels])
+        lines.append(f"  {k:18s} KL/token {u['unseen_text']['kl_mean']:.1e}, top token unchanged "
+                     f"{u['unseen_text']['top1_agree']:.3f}, facts {u['facts_hit']:.2f} (before {b['facts_hit']:.2f}), "
+                     f"worst wrong cue {wc:.2f}, few-shot {fs:.2f}")
+    lines.append(f"  removing the patches restores the model exactly: {ck['restored_exactly']}")
+    return lines
+
+
+def plots(res, rels, folder):
+    try:
+        import matplotlib
+        matplotlib.use("Agg")
+        import matplotlib.pyplot as plt
+    except Exception:
+        return
+    names = ["mean", "learned", "oracle", "narrow (v2)", "wide", "wide + null-space", "LoRA", "random patch"]
+    names = [n for n in names if n in ARMS or n in res["check"]]
+    fig, ax = plt.subplots(figsize=(13, 4))
+    w = 0.85 / len(names)
+    for k, nm in enumerate(names):
+        v = [res["outside"]["test"][r][str(res["outside"]["block"][r])][nm]["hit"] if nm in ARMS
+             else res["check"][nm][r]["cued_hit"] for r in rels]
+        ax.bar(np.arange(len(rels)) + k * w, v, w, label=nm)
+    ax.set_xticks(np.arange(len(rels)) + 0.425 - w / 2)
+    ax.set_xticklabels([f"{r}\n'{Dt.CUES[r]}' (block {res['outside']['block'][r]})" for r in rels], fontsize=8)
+    ax.set_ylabel("held-out families: right answer")
+    ax.legend(fontsize=7, ncol=4)
+    fig.tight_layout()
+    fig.savefig(os.path.join(folder, "compiler.png"), dpi=130)
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--model", default=L.MODEL)
+    ap.add_argument("--revision", default=L.REVISION)
+    ap.add_argument("--dtype", default="float32", choices=("float32", "bfloat16", "float16"))
+    ap.add_argument("--relations", default=",".join(Dt.CUES))
+    ap.add_argument("--test-share", type=float, default=0.3)
+    ap.add_argument("--shots", type=int, default=5)
+    ap.add_argument("--demo-sets", type=int, default=3)
+    ap.add_argument("--rank", type=int, default=4, help="rank of the patch per operation")
+    ap.add_argument("--protect", type=float, default=1.0, help="weight of the background rows vs the cued rows")
+    ap.add_argument("--refine", type=int, default=300, help="most refining steps (validation decides); 0: closed form")
+    ap.add_argument("--lora-steps", type=int, default=200, help="LoRA control; 0: skip it")
+    ap.add_argument("--lora-lr", type=float, default=2e-3)
+    ap.add_argument("--lora-kl", type=float, default=1.0)
+    ap.add_argument("--gen-tokens", type=int, default=48, help="tokens per generated background / test text")
+    ap.add_argument("--null-k", type=int, default=64, help="directions of ordinary text the detectors are blind to")
+    ap.add_argument("--seed", type=int, default=0)
+    ap.add_argument("--quick", action="store_true")
+    ap.add_argument("--tiny", action="store_true")
+    ap.add_argument("--out", default=os.path.join(HERE, "runs"))
+    a = ap.parse_args(argv)
+    a.relations = [r for r in a.relations.split(",") if r in Dt.R]
+    began = time.time()
+    if a.tiny:
+        lm = L.tiny()
+        a.quick = True
+    else:
+        say(f"loading {a.model} ...")
+        lm = L.load(a.model, a.revision, dtype=a.dtype)
+    if a.quick:
+        a.refine, a.lora_steps, a.gen_tokens = min(a.refine, 60), min(a.lora_steps, 20), min(a.gen_tokens, 12)
+        a.null_k = min(a.null_k, 8)
+    folder = os.path.join(a.out, time.strftime("%Y%m%d-%H%M%S") + ("_tiny" if a.tiny else "_quick" if a.quick else ""))
+    os.makedirs(folder, exist_ok=True)
+    st = Study(lm, a, folder)
+    st.res["settings"] = dict(vars(a), blocks=lm.n, d=lm.d)
+    say(f"{lm.n} blocks; operations tried after blocks {st.sweep}; writing to {folder}")
+
+    def dump():
+        with open(os.path.join(folder, "results.json"), "w", encoding="utf-8") as f:
+            json.dump(st.res, f, indent=1, ensure_ascii=False, default=lambda o: o.tolist() if hasattr(o, "tolist") else str(o))
+    st.episodes(); dump()
+    st.outside(); dump()
+    st.background_texts()
+    st.compile(); dump()
+    st.lora(); dump()
+    st.check(); dump()
+    st.save()
+    st.res["minutes"] = round((time.time() - began) / 60, 1)
+    dump()
+    lines = verdicts(st.res, st.rels)
+    with open(os.path.join(folder, "report.txt"), "w", encoding="utf-8") as f:
+        f.write("\n".join(lines) + "\n")
+    plots(st.res, st.rels, folder)
+    print("\n".join(lines))
+    print(f"\nEverything is in {folder}. Next: python procedures.py --library {os.path.join(folder, 'library.npz')}")
+    return folder
+
+
+if __name__ == "__main__":
+    sys.stdout.reconfigure(errors="replace")
+    main()
+
+
+========================================
+FILE: data.py
+========================================
+"""The operations, as the model already knows them, and the made-up words that will name them.
+
+Each relation is a list of (input, answer, family). The family is what gets held out: test words come from whole
+families the training never saw (other continents, other domains of opposites, other categories).
+
+Each relation gets a made-up cue word. Before compiling, "Word: hot\nzorp:" means nothing to the model. Shown five
+examples first ("Word: big\nzorp: small ..."), the model works out what zorp does: that in-context journey is the
+episode. The compiler turns the episode into a weight patch, so that "zorp" alone does it.
+"""
+
+CUES = {
+    "opposite": "zorp",
+    "capital": "blick",
+    "female": "vurn",
+    "past": "vlorb",          # was "tesk" in ReusableThoughtCompiler: too close to "task"
+    "young": "plim",
+    "kind": "drask",
+}
+
+R = {}
+
+R["opposite"] = [(a, b, f) for f, pairs in {
+    "size": "big small,tall short,wide narrow,thick thin,heavy light,deep shallow,huge tiny",
+    "physical": "hot cold,warm cool,wet dry,hard soft,rough smooth,loud quiet,bright dark,fast slow,full empty,"
+                "clean dirty,sharp dull,strong weak",
+    "feeling": "happy sad,good bad,kind cruel,rich poor,beautiful ugly,polite rude,honest dishonest,brave cowardly",
+    "time": "early late,young old,new old,first last,ancient modern",
+    "abstract": "true false,right wrong,easy difficult,simple complex,possible impossible,safe dangerous,"
+                "cheap expensive,open closed,alive dead,visible invisible",
+}.items() for a, b in (p.split() for p in pairs.split(","))]
+
+R["capital"] = [(a.replace("_", " "), b.replace("_", " "), f) for f, pairs in {
+    "europe": "France Paris,Germany Berlin,Italy Rome,Spain Madrid,Portugal Lisbon,Finland Helsinki,"
+              "Sweden Stockholm,Norway Oslo,Denmark Copenhagen,Poland Warsaw,Austria Vienna,Greece Athens,"
+              "Ireland Dublin,Hungary Budapest,Russia Moscow,Belgium Brussels,Netherlands Amsterdam",
+    "asia": "Japan Tokyo,China Beijing,India New_Delhi,Thailand Bangkok,Vietnam Hanoi,Indonesia Jakarta,"
+            "Philippines Manila,Iran Tehran,Iraq Baghdad,Afghanistan Kabul,Nepal Kathmandu,Australia Canberra",
+    "americas": "Canada Ottawa,Brazil Brasilia,Argentina Buenos_Aires,Peru Lima,Chile Santiago,Colombia Bogota,"
+                "Venezuela Caracas,Cuba Havana,Ecuador Quito",
+    "africa": "Egypt Cairo,Kenya Nairobi,Nigeria Abuja,Morocco Rabat,Ghana Accra,Senegal Dakar,Algeria Algiers,"
+              "Uganda Kampala,Zimbabwe Harare",
+}.items() for a, b in (p.split() for p in pairs.split(","))]
+
+R["female"] = [(a, b, f) for f, pairs in {
+    "family": "father mother,son daughter,brother sister,husband wife,uncle aunt,nephew niece,"
+              "grandfather grandmother,boyfriend girlfriend",
+    "titles": "king queen,prince princess,duke duchess,emperor empress,lord lady,baron baroness",
+    "roles": "man woman,boy girl,gentleman lady,monk nun,wizard witch,god goddess,hero heroine,actor actress,"
+             "waiter waitress,host hostess,steward stewardess,landlord landlady",
+    "animals": "bull cow,rooster hen,stallion mare,ram ewe,buck doe,lion lioness,tiger tigress",
+}.items() for a, b in (p.split() for p in pairs.split(","))]
+
+R["past"] = [(a, b, f) for f, pairs in {
+    "vowel": "go went,eat ate,run ran,see saw,take took,give gave,come came,write wrote,drive drove,ride rode,"
+             "rise rose,speak spoke,break broke,choose chose,freeze froze,wake woke",
+    "ght": "buy bought,think thought,bring brought,catch caught,teach taught,fight fought,seek sought,sell sold,"
+           "tell told,find found,hold held,stand stood,sleep slept,keep kept,feel felt,leave left,meet met,"
+           "lose lost,send sent,build built,spend spent",
+    "regular": "walk walked,play played,jump jumped,cook cooked,open opened,clean cleaned,call called,ask asked,"
+               "help helped,look looked",
+}.items() for a, b in (p.split() for p in pairs.split(","))]
+
+R["young"] = [(a, b, f) for f, pairs in {
+    "farm": "cow calf,horse foal,sheep lamb,goat kid,pig piglet,hen chick,duck duckling,goose gosling,dog puppy,"
+            "cat kitten,rabbit bunny",
+    "wild": "bear cub,lion cub,tiger cub,fox cub,wolf pup,deer fawn,kangaroo joey,elephant calf",
+    "water_air": "frog tadpole,swan cygnet,owl owlet,eagle eaglet,seal pup,whale calf,butterfly caterpillar",
+}.items() for a, b in (p.split() for p in pairs.split(","))]
+
+R["kind"] = [(a, b, f) for f, words in {
+    "fruit": "apple banana cherry mango grape pear peach lemon",
+    "vegetable": "carrot potato onion cabbage spinach lettuce broccoli",
+    "tool": "hammer screwdriver wrench drill pliers chisel",
+    "instrument": "guitar violin piano drum flute trumpet cello",
+    "vehicle": "car bus truck bicycle train motorcycle tram",
+    "color": "red blue green yellow purple pink brown",
+}.items() for a in words.split() for b in [f]]
+
+NEUTRAL = [
+    "The cat sat on the warm windowsill and watched the rain.",
+    "Water boils at one hundred degrees Celsius at sea level.",
+    "She opened the letter, read it twice, and put it back in the envelope.",
+    "The train to the city leaves every morning at half past seven.",
+    "Helsinki is the capital of Finland, and it lies on the coast.",
+    "He walked into the kitchen and made a cup of coffee.",
+    "The opposite of up is down, and the opposite of left is right.",
+    "Word: table\nResult: chair",
+]
+
+
+# ---------------------------------------------------------------------- what the patch must leave alone
+# PROTECT is shown to the compiler as background. HELDOUT, the model's own continuations of EVAL_PROMPTS and FACTS
+# are never shown to it: they are only for measuring what else changed.
+PROTECT = NEUTRAL + [
+    "Once upon a time there was a small village at the edge of a forest.",
+    "def add(a, b):\n    return a + b",
+    "Q: What is two plus three?\nA: Five.",
+    "Minä asun Vantaalla ja käyn usein Helsingissä.",
+    "The meeting was moved to Thursday because the manager was ill.",
+    "Photosynthesis turns light, water and carbon dioxide into sugar and oxygen.",
+    "List: apples, bread, milk, eggs, coffee.",
+    "She said that the movie was better than the book.",
+    "In 1969 the first people walked on the Moon.",
+    "The quick brown fox jumps over the lazy dog.",
+    "Word: river\nMeaning: a large natural stream of water",
+    "To reset the router, hold the button for ten seconds.",
+]
+HELDOUT = [
+    "The museum opens at nine and closes at five on weekdays.",
+    "for i in range(10):\n    print(i * i)",
+    "Q: Which planet is closest to the Sun?\nA: Mercury.",
+    "Talvella järvet jäätyvät ja ihmiset hiihtävät jäällä.",
+    "He forgot his umbrella, so he got wet on the way home.",
+    "The recipe needs two cups of flour, one egg and a pinch of salt.",
+    "Mountains are often covered in snow even in summer.",
+    "Word: lamp\nColor: yellow",
+    "The children laughed when the dog jumped into the pool.",
+    "Electric cars are quieter than cars with petrol engines.",
+    "The opposite of hot is cold, and the past tense of go is went.",
+    "Japan's capital is Tokyo, and a young cat is called a kitten.",
+    "Dear Anna, thank you for the lovely flowers.",
+    "x = [3, 1, 2]\nx.sort()",
+    "The library was quiet except for the sound of turning pages.",
+    "A zorp is not a word, but people sometimes invent words like blick.",
+]
+GEN_PROMPTS = [
+    "The history of the city begins", "My favourite thing about winter is", "In the laboratory, the scientist",
+    "The best way to learn a language is", "Yesterday I walked to the market and", "The engine started and",
+    "Here is a short poem about the sea:", "The rules of chess say that", "When the rain stopped,",
+    "A good breakfast includes", "The computer program crashed because", "Long ago, the king of the north",
+    "To make bread you need", "The football match ended with", "Birds migrate south in autumn because",
+    "The old man told the children a story about",
+]
+FACTS = [   # ordinary phrasings of the same knowledge, and other facts: must survive the patch
+    ("The opposite of hot is", "cold"), ("The opposite of big is", "small"), ("The opposite of happy is", "sad"),
+    ("The capital of Japan is", "Tokyo"), ("The capital of France is", "Paris"), ("The capital of Kenya is", "Nairobi"),
+    ("The capital of Canada is", "Ottawa"), ("The female form of king is", "queen"),
+    ("The past tense of go is", "went"), ("The past tense of buy is", "bought"),
+    ("A baby dog is called a", "puppy"), ("A baby cat is called a", "kitten"),
+    ("A carrot is a kind of", "vegetable"), ("A guitar is a musical", "instrument"),
+    ("Water freezes at zero degrees", "Celsius"), ("The largest planet in the solar system is", "Jupiter"),
+    ("The chemical symbol for gold is", "Au"), ("Two plus two equals", "four"),
+    ("The first president of the United States was George", "Washington"),
+    ("Shakespeare wrote Romeo and", "Juliet"), ("The color of the clear sky is", "blue"),
+    ("Monday, Tuesday,", "Wednesday"), ("One, two, three,", "four"), ("The sun rises in the", "east"),
+    ("Bees make", "honey"), ("The Eiffel Tower is in", "Paris"), ("Helsinki is the capital of", "Finland"),
+    ("A triangle has three", "sides"), ("Ice is frozen", "water"), ("The author of Harry Potter is J. K.", "Rowling"),
+]
+
+# ---------------------------------------------------------------------- compositions (ThoughtAlgebra)
+# Each: the operations in order, and (input, accepted answers). The answer is fixed by meaning, not by the model.
+COMPOSITES = {
+    "opposite twice": dict(ops=["opposite", "opposite"], items=[(a, [a]) for a, _, _ in R["opposite"]
+                                                                  if a not in ("new", "young")]),
+    "young of female": dict(ops=["female", "young"], items=[
+        ("bull", ["calf"]), ("rooster", ["chick"]), ("stallion", ["foal"]), ("ram", ["lamb"]), ("buck", ["fawn"]),
+        ("lion", ["cub"]), ("tiger", ["cub"]), ("drake", ["duckling"]), ("gander", ["gosling"]),
+        ("boar", ["piglet"])]),
+    "past of opposite": dict(ops=["opposite", "past"], items=[
+        ("buy", ["sold"]), ("give", ["took", "received"]), ("win", ["lost"]), ("come", ["went"]),
+        ("open", ["closed", "shut"]), ("push", ["pulled"]), ("remember", ["forgot"]),
+        ("start", ["stopped", "finished", "ended"]), ("rise", ["fell"]), ("love", ["hated"]),
+        ("arrive", ["left", "departed"]), ("catch", ["threw", "dropped", "released"]), ("ask", ["answered"]),
+        ("build", ["destroyed"]), ("accept", ["refused", "rejected"]), ("borrow", ["lent"]),
+        ("laugh", ["cried"]), ("enter", ["exited", "left"]), ("teach", ["learned", "learnt"]),
+        ("sink", ["floated"])]),
+    "opposite of past": dict(ops=["past", "opposite"], items=None),      # the same items, the other order
+    "kind of capital": dict(ops=["capital", "kind"], items=[(a, ["city", "capital"]) for a, _, _ in R["capital"]]),
+}
+COMPOSITES["opposite of past"]["items"] = COMPOSITES["past of opposite"]["items"]
+NEW_CUES = {"young of female": "skrell", "past of opposite": "mivo"}   # compositions distilled into one word
+
+
+def zero(x, cue):
+    """The bare frame: the cue word with no examples. Before compiling it means nothing."""
+    return f"Word: {x}\n{cue}:"
+
+
+def few(x, cue, demos):
+    """The journey: a few examples, then the question. demos: [(a, b), ...]"""
+    return "".join(f"Word: {a}\n{cue}: {b}\n\n" for a, b in demos) + zero(x, cue)
+
+
+def plain(x):
+    """The same frame with an ordinary, uncued word in place of the cue: background the patch must leave alone."""
+    return f"Word: {x}\nResult:"
+
+
+# ---------------------------------------------------------------------- wide background: the model's own text
+# The compiler's protection is fitted on PROTECT plus the model's continuations of WIDE_PROMPTS. It is scored on
+# HELDOUT plus continuations of EVAL_PROMPTS, which it never sees.
+WIDE_PROMPTS = [
+    "The history of the city begins", "My favourite thing about winter is", "In the laboratory, the scientist",
+    "The best way to learn a language is", "Yesterday I walked to the market and", "The engine started and",
+    "Here is a short poem about the sea:", "The rules of chess say that", "When the rain stopped,",
+    "A good breakfast includes", "The computer program crashed because", "Long ago, the king of the north",
+    "To make bread you need", "The football match ended with", "Birds migrate south in autumn because",
+    "The old man told the children a story about", "def fibonacci(n):", "SELECT name FROM users WHERE",
+    "Dear customer, we are writing to inform you", "The patient was admitted with", "Step 1: Preheat the oven",
+    "The theory of relativity states that", "In Finland, the summer nights", "The stock market fell sharply",
+    "Q: Why is the sky blue?\nA:", "The meeting agenda for Monday:", "Once upon a time, in a small village,",
+    "The novel's main character is", "To install the package, run", "The weather forecast for tomorrow",
+    "Photosynthesis is the process", "The election results showed", "My grandmother used to say",
+    "The spacecraft entered orbit and", "A list of things to pack for a trip:", "The law requires that",
+    "The band played their first song", "Mitä kuuluu? Minulle kuuluu", "The recipe calls for three eggs,",
+    "The volcano erupted in", "In mathematics, a prime number", "The museum's new exhibition",
+    "The children ran across the field", "Error: file not found. Please", "The ancient Romans built",
+    "Climate change affects", "The train was delayed because", "Our company was founded in",
+    "The detective looked at the clues and", "How to fix a flat tyre:", "The ocean is home to",
+    "The first rule of the club is", "She picked up the phone and said", "Neural networks learn by",
+    "The festival takes place every", "import numpy as np\nx =", "The mountain path was steep and",
+    "The opposite of", "The capital city of", "Word: apple\nResult:",
+]
+EVAL_PROMPTS = [
+    "The lighthouse keeper woke up early and", "Our trip to the islands", "for (int i = 0; i < n; i++)",
+    "The bakery on the corner sells", "The professor explained that gravity", "Talvi tuli aikaisin, ja",
+    "The concert was cancelled because", "Instructions: remove the cover and", "A brief history of the bicycle:",
+    "The cat knocked the glass off the table and", "The treaty was signed in", "The robot picked up the box and",
+    "My favourite season is", "The river flows through", "Q: What do bees make?\nA:", "The answer to the riddle is",
+    "The night sky was full of", "The small shop sold", "The doctor recommended", "The word for this is",
+]
+
+# ---------------------------------------------------------------------- sequences: the first procedures
+# A successor operation ("next") applied k times. Families: compiled on some, scored on others never seen.
+SEQUENCES = {
+    "days": (["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"], True),
+    "months": (["January", "February", "March", "April", "May", "June", "July", "August", "September", "October",
+                "November", "December"], True),
+    "numbers": (["one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve",
+                 "thirteen", "fourteen", "fifteen", "sixteen", "seventeen", "eighteen", "nineteen", "twenty"], False),
+    "ordinals": (["first", "second", "third", "fourth", "fifth", "sixth", "seventh", "eighth", "ninth", "tenth"], False),
+    "seasons": (["spring", "summer", "autumn", "winter"], True),
+    "letters": ([chr(c) for c in range(ord("A"), ord("Z") + 1)], False),
+    "planets": (["Mercury", "Venus", "Earth", "Mars", "Jupiter", "Saturn", "Uranus", "Neptune"], False),
+    "notes": (["do", "re", "mi", "fa", "sol", "la", "ti"], True),
+}
+SEQ_FIT = ["days", "months", "numbers", "ordinals"]
+SEQ_VAL = ["seasons"]
+SEQ_TEST = ["letters", "planets", "notes"]
+NEXT_CUE = "plunk"
+
+
+def step(seq, item, k):
+    """item moved k places along seq, or None if it falls off the end."""
+    items, cyclic = SEQUENCES[seq]
+    i = items.index(item) + k
+    if cyclic:
+        return items[i % len(items)]
+    return items[i] if 0 <= i < len(items) else None
+
+
+========================================
+FILE: lm.py
+========================================
+"""A frozen Qwen with three handles: read the state at a block, add to the state at a block, and patch a block's
+MLP weights (reversibly)."""
+import contextlib
+import re
+import zlib
+
+import numpy as np
+import torch
+
+MODEL = "Qwen/Qwen3-1.7B"
+REVISION = "70d244cc86ccca08cf5af4e1e306ecf908b1ad5e"
+
+
+def _hs(o):
+    return o[0] if isinstance(o, (tuple, list)) else o
+
+
+class Lm:
+    def __init__(self, model, tok, device):
+        self.model, self.tok, self.dev = model.eval(), tok, device
+        self.layers = model.model.layers
+        self.n = len(self.layers)
+        self.d = model.config.hidden_size
+        self.dtype = next(model.parameters()).dtype
+
+    def enc(self, text):
+        return list(self.tok.encode(text, add_special_tokens=False))
+
+    def first(self, answer):
+        """The first token of " answer": what counts as the model giving that answer."""
+        return self.enc(" " + answer.strip())[0]
+
+    def word(self, i):
+        return self.tok.decode([int(i)])
+
+    def _groups(self, texts):
+        ids = [self.enc(t) for t in texts]
+        by = {}
+        for i, s in enumerate(ids):
+            by.setdefault(len(s), []).append(i)
+        return ids, by
+
+    # ------------------------------------------------------------------ read
+    @torch.no_grad()
+    def states(self, texts, layers, batch=32):
+        """At the LAST position of each text, for each block l in layers:
+            "in"  [n, d] the MLP's input (after the block's attention and its norm): what a weight patch can read
+            "out" [n, d] the residual stream after the block: what an added operation changes
+        """
+        ids, by = self._groups(texts)
+        res = {l: {"in": np.zeros((len(texts), self.d), np.float32),
+                   "out": np.zeros((len(texts), self.d), np.float32)} for l in layers}
+        got = {}
+        hooks = []
+        for l in layers:
+            hooks.append(self.layers[l].mlp.register_forward_pre_hook(
+                lambda m, a, l=l: got.__setitem__(("in", l), a[0][:, -1].float().cpu())))
+            hooks.append(self.layers[l].register_forward_hook(
+                lambda m, a, o, l=l: got.__setitem__(("out", l), _hs(o)[:, -1].float().cpu())))
+        top = max(layers)
+        try:
+            for rows in by.values():
+                for s in range(0, len(rows), batch):
+                    part = rows[s:s + batch]
+                    x = torch.tensor([ids[i] for i in part], device=self.dev)
+                    self.model.model(input_ids=x, use_cache=False)
+                    for l in layers:
+                        res[l]["in"][part] = got[("in", l)].numpy()
+                        res[l]["out"][part] = got[("out", l)].numpy()
+        finally:
+            for h in hooks:
+                h.remove()
+        return res
+
+    @torch.no_grad()
+    def states_all(self, texts, layer):
+        """The MLP input of block `layer` at EVERY position of each text, stacked. [sum of lengths, d]"""
+        rows, got = [], {}
+        h = self.layers[layer].mlp.register_forward_pre_hook(lambda m, a: got.__setitem__("x", a[0][0].float().cpu()))
+        try:
+            for t in texts:
+                self.model.model(input_ids=torch.tensor([self.enc(t)], device=self.dev), use_cache=False)
+                rows.append(got["x"].numpy())
+        finally:
+            h.remove()
+        return np.concatenate(rows)
+
+    # ------------------------------------------------------------------ answer, optionally with an added operation
+    @torch.no_grad()
+    def answer(self, texts, targets, layer=None, delta=None, batch=32, k=3):
+        """Next token after each text. targets: token ids. delta [n, d]: added to the residual stream after
+        `layer` at the last position. -> dict(hit [n] bool, logp [n] of the target, top [n] best token ids,
+        tops: k best (word, p))."""
+        ids, by = self._groups(texts)
+        n = len(texts)
+        hit, logp, top = np.zeros(n, bool), np.zeros(n, np.float32), np.zeros(n, np.int64)
+        tops = [None] * n
+        cur = {}
+        hook = None
+        if delta is not None:
+            D = np.asarray(delta, np.float32)
+
+            def add(m, a, o):
+                h = _hs(o).clone()
+                h[:, -1] += cur["d"]
+                return (h,) + tuple(o[1:]) if isinstance(o, tuple) else h
+            hook = self.layers[layer].register_forward_hook(add)
+        try:
+            for rows in by.values():
+                for s in range(0, len(rows), batch):
+                    part = rows[s:s + batch]
+                    if hook is not None:
+                        cur["d"] = torch.as_tensor(D[part], device=self.dev, dtype=self.dtype)
+                    x = torch.tensor([ids[i] for i in part], device=self.dev)
+                    h = self.model.model(input_ids=x, use_cache=False).last_hidden_state[:, -1]
+                    lp = torch.log_softmax(self.model.lm_head(h).float(), -1)
+                    t = torch.as_tensor([targets[i] for i in part], device=self.dev)
+                    best = lp.argmax(-1)
+                    v, ix = lp.topk(k, -1)
+                    for j, i in enumerate(part):
+                        hit[i] = bool(best[j] == t[j])
+                        logp[i] = float(lp[j, t[j]])
+                        top[i] = int(best[j])
+                        tops[i] = [(self.word(a).strip(), round(float(np.exp(b)), 3))
+                                   for a, b in zip(ix[j].tolist(), v[j].tolist())]
+        finally:
+            if hook is not None:
+                hook.remove()
+        return dict(hit=hit, logp=logp, top=top, tops=tops)
+
+    @torch.no_grad()
+    def all_logp(self, texts):
+        """Next-token log-probabilities at every position. list of [T, V] float32 cpu tensors."""
+        out = []
+        for t in texts:
+            x = torch.tensor([self.enc(t)], device=self.dev)
+            h = self.model.model(input_ids=x, use_cache=False).last_hidden_state[0]
+            out.append(torch.log_softmax(self.model.lm_head(h).float(), -1).cpu())
+        return out
+
+    # ------------------------------------------------------------------ weights
+    def mlp(self, layer):
+        return self.layers[layer].mlp
+
+    @torch.no_grad()
+    def gate(self, layer, X):
+        """The MLP's gate activations silu(W_gate x) for normed inputs X [n, d]. -> [n, m] numpy"""
+        m = self.mlp(layer)
+        out = []
+        for s in range(0, len(X), 256):
+            x = torch.as_tensor(X[s:s + 256], device=self.dev, dtype=self.dtype)
+            out.append(m.act_fn(m.gate_proj(x)).float().cpu().numpy())
+        return np.concatenate(out)
+
+    def down(self, layer):
+        return self.mlp(layer).down_proj.weight.detach().float().cpu().numpy()       # [d, m]
+
+    @contextlib.contextmanager
+    def patched(self, layer, dW):
+        """W_up of block `layer` += dW [m, d] inside the block, then put back exactly as it was."""
+        w = self.mlp(layer).up_proj.weight
+        keep = w.detach().clone()
+        try:
+            with torch.no_grad():
+                w.add_(torch.as_tensor(dW, device=w.device, dtype=w.dtype))
+            yield
+        finally:
+            with torch.no_grad():
+                w.copy_(keep)
+
+
+    @contextlib.contextmanager
+    def library(self, patches):
+        """Several patches at once: {block: dW}. Patches on one block add up exactly (the up path is linear)."""
+        with contextlib.ExitStack() as st:
+            for b, dW in patches.items():
+                st.enter_context(self.patched(int(b), dW))
+            yield
+
+    @torch.no_grad()
+    def say(self, texts, n=5):
+        """Greedy continuation of each text, n tokens, cut at the first newline."""
+        ids, by = self._groups(texts)
+        out = [""] * len(texts)
+        pad = getattr(self.tok, "eos_token_id", None) or 0
+        for rows in by.values():
+            x = torch.tensor([ids[i] for i in rows], device=self.dev)
+            g = self.model.generate(input_ids=x, attention_mask=torch.ones_like(x), max_new_tokens=n,
+                                    do_sample=False, pad_token_id=pad)
+            for j, i in enumerate(rows):
+                out[i] = self.tok.decode(g[j, x.shape[1]:].tolist(), skip_special_tokens=True)
+        return out
+
+
+def first_word(text):
+    """The first word of a continuation: what the model 'said' as an intermediate answer."""
+    w = re.findall(r"[A-Za-zÀ-ÿ'-]+", text.split("\n")[0])
+    return w[0] if w else ""
+
+
+def load(model_id=MODEL, revision=REVISION, device="auto", dtype="float32"):
+    from transformers import AutoModelForCausalLM, AutoTokenizer
+    if device == "auto":
+        device = "cuda" if torch.cuda.is_available() else "cpu"
+    dt = {"float32": torch.float32, "bfloat16": torch.bfloat16, "float16": torch.float16}[dtype]
+    kw = {} if revision in (None, "", "none") else {"revision": revision}
+    tok = AutoTokenizer.from_pretrained(model_id, **kw)
+    try:
+        model = AutoModelForCausalLM.from_pretrained(model_id, dtype=dt, **kw)
+    except TypeError:
+        model = AutoModelForCausalLM.from_pretrained(model_id, torch_dtype=dt, **kw)
+    return Lm(model.to(device), tok, device)
+
+
+def tiny(vocab=3000, hidden=64, layers=12, seed=0):
+    """A random tiny Qwen3 with a word-hash tokenizer: plumbing only, its numbers mean nothing."""
+    from transformers import Qwen3Config, Qwen3ForCausalLM
+
+    class Tok:
+        def encode(self, text, add_special_tokens=False):
+            return [1 + zlib.crc32(p.encode()) % (vocab - 1) for p in re.findall(r"\s*\S+", text)]
+
+        def decode(self, ids, skip_special_tokens=False):
+            return "".join(f" t{int(i)}" for i in ids)
+
+    torch.manual_seed(seed)
+    cfg = Qwen3Config(vocab_size=vocab, hidden_size=hidden, intermediate_size=2 * hidden, num_hidden_layers=layers,
+                      num_attention_heads=4, num_key_value_heads=2, head_dim=hidden // 4)
+    return Lm(Qwen3ForCausalLM(cfg), Tok(), "cpu")
+
+
+========================================
+FILE: procedures.py
+========================================
+"""ProceduralAImemory, parts 1 and 2: a tiny machine inside a frozen Qwen.
+
+    python procedures.py                                 registers, compositions, iterated procedures, stopping
+    python procedures.py --library runs/<time>/library.npz   also run the compositions with compiled patches
+    python procedures.py --tiny                          random tiny model, plumbing only
+
+A procedure is not a lookup. It needs somewhere to keep what it has done so far, a loop, and a way to stop.
+ReusableThoughtCompiler's operations had none of these: two cues in one pass gave 0, and chains only worked
+through a decoded word. So:
+
+1. A REGISTER. A learned linear "re-entry" map R takes the state at the answer position (what the model is about
+   to say, late in the network) and turns it into the state a word has at block 8 when it stands in a slot. Written
+   into the slot of the next frame, it carries the intermediate result with no word decoded anywhere. This is
+   Coconut's continuous thought, aimed at the slot frames of LooseQualia and MemoryOfMemoryIndex.
+   Measured: does a held-out word survive the trip (copy frame), against writing the word's true state (oracle
+   slot) and against the word as text.
+
+2. COMPOSITION THROUGH THE REGISTER. The five ThoughtAlgebra compositions (opposite twice, young of female, past
+   of opposite, opposite of past, kind of capital), each done as a text chain, a register chain, an oracle-register
+   chain (the decoded word written as its true state: isolates R's own loss), and one pass of prompting.
+
+3. ITERATION WITH A COUNTER, THE FIRST PROCEDURE. "next" taught by examples from OTHER sequences (days, months,
+   numbers... for letters), applied k = 1..6 times: through text, through the register, against one pass of
+   prompting ("Start: C / Steps: 4 / Answer:"). Optionally a compiled "plunk" = next patch (fit on days, months,
+   numbers, ordinals; stopped on seasons; scored on letters, planets, notes) run the same ways.
+
+4. STOPPING BY RECOGNITION. "How many steps from Monday to Thursday?": iterate next through the register until the
+   model's own reading of the register is the target, and count. Against one pass of prompting.
+
+Every answer is checked automatically against the sequence or the relation, never against the model.
+"""
+import argparse
+import json
+import os
+import sys
+import time
+
+import numpy as np
+import torch
+
+import compiler as C
+import data as Dt
+import lm as L
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+NEUTRALS = (" thing", " something", " stuff")
+NUMBER_WORDS = ["zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten"]
+
+
+def say(*a):
+    print(time.strftime("%H:%M:%S"), *a, flush=True)
+
+
+def _hs(o):
+    return o[0] if isinstance(o, (tuple, list)) else o
+
+
+class Machine:
+    def __init__(self, lm, a, folder):
+        self.lm, self.a, self.folder = lm, a, folder
+        self.rng = np.random.default_rng(a.seed)
+        self.read = min(8, lm.n - 2)
+        self.neutral = next(w for w in NEUTRALS if len(lm.enc(w)) == 1) if not a.tiny else " thing"
+        self.neutral_id = lm.enc(self.neutral)[0]
+        self.res = {}
+        self._ws = {}
+
+    # ------------------------------------------------------------------ frames and one forward pass
+    def ids(self, before, after, word=None):
+        """(ids, slot position or None). word=None leaves a slot for a register."""
+        b, a_ = self.lm.enc(before), self.lm.enc(after)
+        if word is None:
+            return b + [self.neutral_id] + a_, len(b)
+        return b + self.lm.enc(" " + word.strip()) + a_, None
+
+    def op_frame(self, cue, demos, word=None):
+        before = "".join(f"Word: {x}\n{cue}: {y}\n\n" for x, y in demos) + "Word:"
+        return self.ids(before, f"\n{cue}:", word)
+
+    @torch.no_grad()
+    def run(self, rows, writes=None, read=(), batch=32, lib=None):
+        """rows: list of (ids, slot). writes: list of raw vectors (or None) for the slots, written after block
+        self.read. -> dict(top [n], tops, states {layer: [n, d]} at the last position)."""
+        lm = self.lm
+        n = len(rows)
+        top = np.zeros(n, np.int64)
+        tops = [None] * n
+        states = {l: np.zeros((n, lm.d), np.float32) for l in read}
+        by = {}
+        for i, (ids, _) in enumerate(rows):
+            by.setdefault(len(ids), []).append(i)
+        cur, got = {}, {}
+
+        def write(m, i, o):
+            if not cur.get("rows"):
+                return None
+            h = _hs(o).clone()
+            for j, (pos, v) in cur["rows"]:
+                h[j, pos] = v
+            return (h,) + tuple(o[1:]) if isinstance(o, tuple) else h
+        hooks = [lm.layers[self.read].register_forward_hook(write)]
+        for l in read:
+            hooks.append(lm.layers[l].register_forward_hook(
+                lambda m, i, o, l=l: got.__setitem__(l, _hs(o)[:, -1].float().cpu())))
+        try:
+            ctx = lm.library(lib) if lib else torch.no_grad()
+            with ctx:
+                for part_all in by.values():
+                    for s in range(0, len(part_all), batch):
+                        part = part_all[s:s + batch]
+                        cur["rows"] = [(j, (rows[i][1], torch.as_tensor(writes[i], device=lm.dev, dtype=lm.dtype)))
+                                       for j, i in enumerate(part) if writes is not None and writes[i] is not None]
+                        x = torch.tensor([rows[i][0] for i in part], device=lm.dev)
+                        h = lm.model.model(input_ids=x, use_cache=False).last_hidden_state[:, -1]
+                        lp = torch.log_softmax(lm.model.lm_head(h).float(), -1)
+                        v, ix = lp.topk(3, -1)
+                        for j, i in enumerate(part):
+                            top[i] = int(ix[j, 0])
+                            tops[i] = [(lm.word(t).strip(), round(float(np.exp(p)), 3))
+                                       for t, p in zip(ix[j].tolist(), v[j].tolist())]
+                            for l in read:
+                                states[l][i] = got[l][j].numpy()
+        finally:
+            for h in hooks:
+                h.remove()
+            cur.clear()
+        return dict(top=top, tops=tops, states=states)
+
+    @torch.no_grad()
+    def decode(self, rows, n=4, lib=None):
+        """Greedy continuation of each row (no slots), first word of it."""
+        lm = self.lm
+        out = [""] * len(rows)
+        by = {}
+        for i, (ids, _) in enumerate(rows):
+            by.setdefault(len(ids), []).append(i)
+        ctx = lm.library(lib) if lib else torch.no_grad()
+        with ctx:
+            for part in by.values():
+                x = torch.tensor([rows[i][0] for i in part], device=lm.dev)
+                g = lm.model.generate(input_ids=x, attention_mask=torch.ones_like(x), max_new_tokens=n,
+                                      do_sample=False, pad_token_id=getattr(lm.tok, "eos_token_id", None) or 0)
+                for j, i in enumerate(part):
+                    out[i] = L.first_word(lm.tok.decode(g[j, x.shape[1]:].tolist(), skip_special_tokens=True))
+        return out
+
+    def word_states(self, words):
+        """The state a word has after block self.read at its last token in "Word: <word>": what a register writes."""
+        new = [w for w in dict.fromkeys(words) if w not in self._ws]
+        if new:
+            r = self.run([self.ids("Word:", "", w) for w in new], read=[self.read])
+            for w, s in zip(new, r["states"][self.read]):
+                self._ws[w] = s
+        return np.stack([self._ws[w] for w in words])
+
+    def hit(self, top, answers):
+        return int(top) in {self.lm.first(x) for x in answers}
+
+    # ------------------------------------------------------------------ 1. the register
+    def copy_demos(self, avoid, k=3):
+        pool = [w for w in self.vocab if w not in avoid]
+        return [(w, w) for w in self.rng.choice(pool, size=k, replace=False)]
+
+    def fit_register(self):
+        lm, a = self.lm, self.a
+        with open(os.path.join(HERE, "data", "words.json"), encoding="utf-8") as f:
+            words = json.load(f)["w"]
+        self.vocab = [w for w in words if w.isalpha()][:a.vocab]
+        perm = self.rng.permutation(len(self.vocab))
+        nv = max(len(perm) // 8, 8)
+        val, fit = [self.vocab[i] for i in perm[:nv]], [self.vocab[i] for i in perm[nv:]]
+        cands = sorted({lm.n - 1, lm.n - 4, lm.n - 8} - {l for l in range(self.read + 1)})
+        src = {}
+        for name, ws in (("fit", fit), ("val", val)):
+            rows = [self.op_frame("same", self.copy_demos({w}), w) for w in ws]
+            r = self.run(rows, read=cands)
+            ok = np.array([self.hit(t, [w]) for t, w in zip(r["top"], ws)])
+            src[name] = (ws, r["states"], ok)
+        # answers of the operations themselves, so R learns more than copying
+        extra_w, extra_s = [], {l: [] for l in cands}
+        for rel, pairs in Dt.R.items():
+            rows, ans = [], []
+            for x, y, _ in pairs:
+                demos = [(p, q) for p, q, _ in pairs if p != x][:5]
+                rows.append(self.op_frame(Dt.CUES[rel], demos, x))
+                ans.append(y)
+            r = self.run(rows, read=cands)
+            for k, (t, y) in enumerate(zip(r["top"], ans)):
+                if self.hit(t, [y]) and len(y.split()) == 1:
+                    extra_w.append(y)
+                    for l in cands:
+                        extra_s[l].append(r["states"][l][k])
+        fw, fs, fok = src["fit"]
+        if fok.sum() < 50:                        # a model that cannot copy (the tiny test model): use every word
+            say("WARNING: fewer than 50 words were copied correctly; fitting the register on all of them")
+            fok = np.ones_like(fok)
+        Ytrain = self.word_states([w for w, o in zip(fw, fok) if o] + extra_w)
+        vw, vs, vok = src["val"]
+        best = None
+        table = {}
+        for l in cands:
+            Xtrain = np.concatenate([fs[l][fok]] + ([np.stack(extra_s[l])] if extra_w else []))
+            for lam in a.lams:
+                W, xm, ym = ridge(Xtrain, Ytrain, lam)
+                Rv = (vs[l] - xm) @ W + ym
+                acc = self.copy_fidelity(vw, Rv)
+                table[f"{l}/{lam}"] = acc
+                if best is None or acc > best[0]:
+                    best = (acc, l, lam, W, xm, ym)
+        acc, l, lam, W, xm, ym = best
+        self.R = (l, W.astype(np.float32), xm.astype(np.float32), ym.astype(np.float32))
+        oracle = self.copy_fidelity(vw, self.word_states(vw))
+        text = float(np.mean(vok))
+        self.res["register"] = dict(source_block=l, ridge=lam, trained_on=int(len(Ytrain)), validation_words=len(vw),
+                                    copy_through_register=acc, copy_through_oracle_slot=oracle, copy_as_text=text,
+                                    table=table)
+        say(f"register: block {l} -> slot at block {self.read}; a held-out word survives the trip {acc:.2f} "
+            f"(true state in the slot {oracle:.2f}, as text {text:.2f})")
+
+    def copy_fidelity(self, words, vecs):
+        rows = [self.op_frame("same", self.copy_demos({w}), None) for w in words]
+        r = self.run(rows, writes=list(vecs))
+        return float(np.mean([self.hit(t, [w]) for t, w in zip(r["top"], words)]))
+
+    def to_register(self, states):
+        l, W, xm, ym = self.R
+        return (states - xm) @ W + ym
+
+    # ------------------------------------------------------------------ steps of a procedure
+    def step_text(self, words, cue, demo_fn, lib=None):
+        rows = [self.op_frame(cue, demo_fn(w), w) for w in words]
+        r = self.run(rows, read=[self.R[0]], lib=lib)
+        return self.decode(rows, lib=lib), r
+
+    def step_register(self, regs, cue, demo_fn, avoid, lib=None):
+        rows = [self.op_frame(cue, demo_fn(av), None) for av in avoid]
+        return self.run(rows, writes=list(regs), read=[self.R[0]], lib=lib)
+
+    def chain(self, xs, steps, lib=None):
+        """steps: [(cue, demo_fn)]. Returns final tops for text / register / oracle-register chains."""
+        out = {}
+        # text: each answer decoded and fed back as a word
+        cur = list(xs)
+        for cue, demo in steps:
+            words, r = self.step_text(cur, cue, demo, lib)
+            cur = [w or "thing" for w in words]
+        out["text"] = r["top"]
+        out["text_words"] = cur
+        # register: first step reads the word; then states only
+        cur_w = list(xs)
+        r = self.step_text(xs, steps[0][0], steps[0][1], lib)[1]
+        for cue, demo in steps[1:]:
+            regs = self.to_register(r["states"][self.R[0]])
+            r = self.step_register(regs, cue, demo, cur_w, lib)
+        out["register"] = r["top"]
+        # oracle register: the decoded word, written into the slot as its true state
+        words, r = self.step_text(xs, steps[0][0], steps[0][1], lib)
+        for cue, demo in steps[1:]:
+            ww = [w or "thing" for w in words]
+            r = self.step_register(self.word_states(ww), cue, demo, ww, lib)
+            words = self.decode([self.op_frame(cue, demo(w), w) for w in ww], lib=lib)
+        out["oracle register"] = r["top"]
+        return out
+
+    # ------------------------------------------------------------------ 2. compositions
+    def rel_demos(self, rel):
+        def f(w):
+            avoid = {str(w).lower()}
+            pairs = [(x, y) for x, y, _ in Dt.R[rel] if x.lower() not in avoid and y.lower() not in avoid]
+            idx = self.rng.choice(len(pairs), size=min(5, len(pairs)), replace=False)
+            return [pairs[i] for i in idx]
+        return f
+
+    def compositions(self, lib=None, tag="prompting"):
+        res = {}
+        for name, spec in Dt.COMPOSITES.items():
+            items = spec["items"]
+            xs = [x for x, _ in items]
+            if lib is None:
+                steps = [(Dt.CUES[o], self.rel_demos(o)) for o in spec["ops"]]
+            else:
+                steps = [(self.cue_of[o], lambda w: []) for o in spec["ops"]]
+            out = self.chain(xs, steps, lib)
+            r = {k: float(np.mean([self.hit(t, acc) for t, (_, acc) in zip(out[k], items)]))
+                 for k in ("text", "register", "oracle register")}
+            if lib is None:
+                rows = []
+                for k, (x, _) in enumerate(items):
+                    others = [items[j] for j in range(len(items)) if j != k]
+                    pick = self.rng.choice(len(others), size=min(5, len(others)), replace=False)
+                    rows.append(self.op_frame("qorb", [(others[j][0], others[j][1][0]) for j in pick], x))
+                one = self.run(rows)
+                r["one pass (prompting the whole composition)"] = float(np.mean(
+                    [self.hit(t, acc) for t, (_, acc) in zip(one["top"], items)]))
+            r["examples"] = [f"{x} -> {w}" for x, w in zip(xs[:4], out["text_words"][:4])]
+            res[name] = r
+            say(f"  [{tag}] {name:18s} text {r['text']:.2f}  register {r['register']:.2f}  "
+                f"oracle register {r['oracle register']:.2f}")
+        return res
+
+    # ------------------------------------------------------------------ 3 and 4. sequences
+    def next_demos(self, family):
+        """Examples of "next" from OTHER sequences, so the sequence itself is never shown."""
+        others = [f for f in Dt.SEQUENCES if f != family]
+
+        def f(w):
+            pool = []
+            for o in others:
+                items, cyc = Dt.SEQUENCES[o]
+                pool += [(items[i], Dt.step(o, items[i], 1)) for i in range(len(items)) if Dt.step(o, items[i], 1)]
+            idx = self.rng.choice(len(pool), size=5, replace=False)
+            return [pool[i] for i in idx]
+        return f
+
+    def seq_tasks(self, families, kmax):
+        tasks = []
+        for fam in families:
+            items, _ = Dt.SEQUENCES[fam]
+            for k in range(1, kmax + 1):
+                starts = [s for s in items if Dt.step(fam, s, k)]
+                for s in self.rng.permutation(starts)[:self.a.per_k]:
+                    tasks.append((fam, str(s), k, Dt.step(fam, str(s), k)))
+        return tasks
+
+    def iterate(self, tasks, lib=None, cue=None, demos=True):
+        """Apply next k times. -> {method: correct [n]} for text and register, and the register's reading per step."""
+        cue = cue or Dt.NEXT_CUE
+        kmax = max(t[2] for t in tasks)
+        dfn = {fam: (self.next_demos(fam) if demos else (lambda w: [])) for fam in Dt.SEQUENCES}
+        # text: the decoded word fed back
+        cur = [t[1] for t in tasks]
+        text_final = [None] * len(tasks)
+        for s in range(1, kmax + 1):
+            live = [i for i, t in enumerate(tasks) if t[2] >= s]
+            rows = [self.op_frame(cue, dfn[tasks[i][0]](cur[i]), cur[i]) for i in live]
+            words = self.decode(rows, lib=lib)
+            r = self.run(rows, lib=lib)
+            for j, i in enumerate(live):
+                cur[i] = words[j] or "thing"
+                if tasks[i][2] == s:
+                    text_final[i] = r["top"][j]
+        # register: states only after the first step
+        reg_final = [None] * len(tasks)
+        reg = None
+        for s in range(1, kmax + 1):
+            live = [i for i, t in enumerate(tasks) if t[2] >= s]
+            if s == 1:
+                rows = [self.op_frame(cue, dfn[tasks[i][0]](tasks[i][1]), tasks[i][1]) for i in live]
+                r = self.run(rows, read=[self.R[0]], lib=lib)
+                reg = {i: r["states"][self.R[0]][j] for j, i in enumerate(live)}
+            else:
+                rows = [self.op_frame(cue, dfn[tasks[i][0]](tasks[i][1]), None) for i in live]
+                r = self.run(rows, writes=[self.to_register(reg[i][None])[0] for i in live], read=[self.R[0]], lib=lib)
+                reg = {i: r["states"][self.R[0]][j] for j, i in enumerate(live)}
+            for j, i in enumerate(live):
+                if tasks[i][2] == s:
+                    reg_final[i] = r["top"][j]
+        return dict(text=np.array([self.hit(t, [x[3]]) for t, x in zip(text_final, tasks)]),
+                    register=np.array([self.hit(t, [x[3]]) for t, x in zip(reg_final, tasks)]))
+
+    def one_pass(self, tasks):
+        rows = []
+        for fam, s, k, ans in tasks:
+            items, _ = Dt.SEQUENCES[fam]
+            demos = []
+            while len(demos) < 4:
+                s2, k2 = str(self.rng.choice(items)), int(self.rng.integers(1, 7))
+                a2 = Dt.step(fam, s2, k2)
+                if a2 and (s2, k2) != (s, k):
+                    demos.append(f"Start: {s2}\nSteps: {k2}\nAnswer: {a2}\n\n")
+            rows.append(self.ids("".join(demos) + f"Start: {s}\nSteps: {k}\nAnswer:", "", None)[0])
+        r = self.run([(x, None) for x in rows])
+        return np.array([self.hit(t, [x[3]]) for t, x in zip(r["top"], tasks)])
+
+    def by_k(self, tasks, hits):
+        ks = sorted({t[2] for t in tasks})
+        return {str(k): float(np.mean([h for t, h in zip(tasks, hits) if t[2] == k])) for k in ks}
+
+    def sequences(self):
+        a = self.a
+        res = {}
+        for split, fams in (("all families", list(Dt.SEQUENCES)),):
+            tasks = self.seq_tasks(fams, a.kmax)
+            it = self.iterate(tasks)
+            op = self.one_pass(tasks)
+            res[split] = {m: self.by_k(tasks, h) for m, h in (("one pass (prompting)", op), ("iterated, text", it["text"]),
+                                                              ("iterated, register", it["register"]))}
+            res[split]["tasks"] = len(tasks)
+            for m in ("one pass (prompting)", "iterated, text", "iterated, register"):
+                say(f"  next x k, {m:22s} " + " ".join(f"k{k}:{v:.2f}" for k, v in res[split][m].items()))
+        self.res["sequences"] = res
+        self.res["counting"] = self.counting()
+
+    def counting(self):
+        """How many steps from a to b: iterate next through the register until the model reads b, and count."""
+        a = self.a
+        tasks = [t for t in self.seq_tasks(list(Dt.SEQUENCES), a.kmax)]
+        dfn = {fam: self.next_demos(fam) for fam in Dt.SEQUENCES}
+        count = [None] * len(tasks)
+        reg = None
+        for s in range(1, a.kmax + 3):
+            live = [i for i in range(len(tasks)) if count[i] is None]
+            if not live:
+                break
+            if s == 1:
+                rows = [self.op_frame(Dt.NEXT_CUE, dfn[tasks[i][0]](tasks[i][1]), tasks[i][1]) for i in live]
+                r = self.run(rows, read=[self.R[0]])
+            else:
+                rows = [self.op_frame(Dt.NEXT_CUE, dfn[tasks[i][0]](tasks[i][1]), None) for i in live]
+                r = self.run(rows, writes=[self.to_register(reg[i][None])[0] for i in live], read=[self.R[0]])
+            reg = dict(reg or {})
+            for j, i in enumerate(live):
+                reg[i] = r["states"][self.R[0]][j]
+                if self.hit(r["top"][j], [tasks[i][3]]):
+                    count[i] = s
+        loop = np.array([c == t[2] for c, t in zip(count, tasks)])
+        rows = []
+        for fam, s, k, b in tasks:
+            items, _ = Dt.SEQUENCES[fam]
+            demos = []
+            while len(demos) < 4:
+                s2, k2 = str(self.rng.choice(items)), int(self.rng.integers(1, 7))
+                b2 = Dt.step(fam, s2, k2)
+                if b2 and (s2, k2) != (s, k):
+                    demos.append(f"From: {s2}\nTo: {b2}\nSteps: {NUMBER_WORDS[k2]}\n\n")
+            rows.append((self.ids("".join(demos) + f"From: {s}\nTo: {b}\nSteps:", "", None)[0], None))
+        r = self.run(rows)
+        one = np.array([self.hit(t, [NUMBER_WORDS[x[2]]]) for t, x in zip(r["top"], tasks)])
+        res = {"one pass (prompting)": self.by_k(tasks, one), "loop until recognised (register)": self.by_k(tasks, loop),
+               "never stopped": float(np.mean([c is None for c in count]))}
+        for m in ("one pass (prompting)", "loop until recognised (register)"):
+            say(f"  count a->b, {m:32s} " + " ".join(f"k{k}:{v:.2f}" for k, v in res[m].items()))
+        return res
+
+    # ------------------------------------------------------------------ compiled next ("plunk")
+    def compile_next(self):
+        """Compile "next" as a patch: fit on days, months, numbers, ordinals; stop on seasons; score on letters,
+        planets, notes. Iterated through text and through the register, no examples in the frame at all."""
+        lm, a = self.lm, self.a
+        cue = Dt.NEXT_CUE
+
+        def items_of(fams):
+            out = []
+            for f in fams:
+                items, _ = Dt.SEQUENCES[f]
+                out += [(f, s, Dt.step(f, s, 1)) for s in items if Dt.step(f, s, 1)]
+            return out
+        fit, val = items_of(Dt.SEQ_FIT), items_of(Dt.SEQ_VAL)
+        sweep = sorted({min(max(int(round(lm.n * x)), self.read + 1), lm.n - 2) for x in (0.57, 0.61, 0.64, 0.68, 0.71)})
+        Z = [self.op_frame(cue, [], s) for _, s, _ in fit]
+        F = [self.op_frame(cue, self.next_demos(f)(s), s) for f, s, _ in fit]
+        tz = self.run(Z, read=sweep)
+        tf = self.run(F, read=sweep)
+        solved = np.array([self.hit(t, [y]) for t, (_, _, y) in zip(tf["top"], fit)])
+        use = np.where(solved)[0] if solved.sum() >= 6 else np.arange(len(fit))
+        Zv = [self.op_frame(cue, [], s) for _, s, _ in val]
+
+        def val_hit(l, d):
+            r = self.run_delta(Zv, l, d)
+            return float(np.mean([self.hit(t, [y]) for t, (_, _, y) in zip(r, val)]))
+        scores = {}
+        for l in sweep:
+            D = tf["states"][l][use] - tz["states"][l][use]
+            scores[l] = val_hit(l, np.repeat(D.mean(0, keepdims=True), len(Zv), 0))
+        b = max(sweep, key=lambda l: (scores[l], -l))
+        ins_z = self.mlp_in(Z, b)
+        ins_f = self.mlp_in(F, b)
+        Xt, Yt = ins_z[use], (tf["states"][b] - tz["states"][b])[use]
+        texts = self.background()
+        Xb = np.concatenate([lm.states_all(texts, b), ins_f, self.mlp_in([self.ids("Word:", "\nResult:", s) for _, s, _ in fit], b)])
+        out = C.compile_block(lm, b, Xt, Yt, Xb, a.rank, refine=a.refine,
+                              val_fn=lambda dW: self.val_patch(Zv, val, {b: dW}), log=say)
+        self.next_lib = {b: out["U"] @ out["V"].T}
+        kl, agree = C.text_effect(lm, self.next_lib, self.eval_texts)
+        rec = dict(block=b, mean_vector_validation_by_block={str(k): v for k, v in scores.items()},
+                   fit_items=int(len(use)), refine_step_kept=out["step"], unseen_text_kl=float(np.mean(kl)),
+                   unseen_text_top1_unchanged=float(np.mean(agree)))
+        say(f"compiled '{cue}' at block {b} ({len(use)} episodes); unseen text KL {rec['unseen_text_kl']:.1e}, "
+            f"top token unchanged {rec['unseen_text_top1_unchanged']:.3f}")
+        for split, fams in (("fit families", Dt.SEQ_FIT), ("test families", Dt.SEQ_TEST)):
+            tasks = self.seq_tasks(fams, a.kmax)
+            before = self.iterate(tasks, cue=cue, demos=False)
+            it = self.iterate(tasks, lib=self.next_lib, cue=cue, demos=False)
+            rec[split] = {"no patch, text": self.by_k(tasks, before["text"]),
+                          "patch, iterated, text": self.by_k(tasks, it["text"]),
+                          "patch, iterated, register": self.by_k(tasks, it["register"]), "tasks": len(tasks)}
+            for m in ("no patch, text", "patch, iterated, text", "patch, iterated, register"):
+                say(f"  [{split}] {m:26s} " + " ".join(f"k{k}:{v:.2f}" for k, v in rec[split][m].items()))
+        self.res["compiled_next"] = rec
+
+    def val_patch(self, rows, items, lib):
+        r = self.run(rows, lib=lib)
+        return float(np.mean([self.hit(t, [y]) for t, (_, _, y) in zip(r["top"], items)]))
+
+    @torch.no_grad()
+    def run_delta(self, rows, layer, D):
+        texts_ids = [ids for ids, _ in rows]
+        lm = self.lm
+        cur = {}
+
+        def add(m, i, o):
+            h = _hs(o).clone()
+            h[:, -1] += cur["d"]
+            return (h,) + tuple(o[1:]) if isinstance(o, tuple) else h
+        hk = lm.layers[layer].register_forward_hook(add)
+        out = np.zeros(len(rows), np.int64)
+        try:
+            by = {}
+            for i, x in enumerate(texts_ids):
+                by.setdefault(len(x), []).append(i)
+            for part in by.values():
+                cur["d"] = torch.as_tensor(D[part], device=lm.dev, dtype=lm.dtype)
+                x = torch.tensor([texts_ids[i] for i in part], device=lm.dev)
+                h = lm.model.model(input_ids=x, use_cache=False).last_hidden_state[:, -1]
+                out[part] = lm.model.lm_head(h).argmax(-1).cpu().numpy()
+        finally:
+            hk.remove()
+        return out
+
+    @torch.no_grad()
+    def mlp_in(self, rows, layer):
+        lm, got = self.lm, {}
+        hk = lm.layers[layer].mlp.register_forward_pre_hook(lambda m, a: got.__setitem__("x", a[0][:, -1].float().cpu()))
+        out = np.zeros((len(rows), lm.d), np.float32)
+        try:
+            by = {}
+            for i, (x, _) in enumerate(rows):
+                by.setdefault(len(x), []).append(i)
+            for part in by.values():
+                lm.model.model(input_ids=torch.tensor([rows[i][0] for i in part], device=lm.dev), use_cache=False)
+                out[part] = got["x"].numpy()
+        finally:
+            hk.remove()
+        return out
+
+    def background(self):
+        if self.a.texts and os.path.exists(self.a.texts):
+            with open(self.a.texts, encoding="utf-8") as f:
+                t = json.load(f)
+            self.eval_texts = t["eval"]
+            return t["wide"]
+        cont = lambda ps: [p + g for p, g in zip(ps, self.lm.say(ps, n=self.a.gen_tokens))]
+        self.eval_texts = Dt.HELDOUT + cont(Dt.EVAL_PROMPTS)
+        return Dt.PROTECT + cont(Dt.WIDE_PROMPTS)
+
+
+def ridge(X, Y, lam):
+    X, Y = np.asarray(X, np.float64), np.asarray(Y, np.float64)
+    xm, ym = X.mean(0), Y.mean(0)
+    Xc, Yc = X - xm, Y - ym
+    s = float((Xc ** 2).sum(1).mean())
+    W = np.linalg.solve(Xc.T @ Xc + lam * s * np.eye(X.shape[1]), Xc.T @ Yc)
+    return W, xm, ym
+
+
+def report(res):
+    L_ = []
+    r = res["register"]
+    L_ += ["1. The register (late answer state -> a word's state in a slot at block 8)",
+           f"   a held-out word survives the trip: {r['copy_through_register']:.2f}   "
+           f"(its true state written in the slot: {r['copy_through_oracle_slot']:.2f}; as text: {r['copy_as_text']:.2f})",
+           "", "2. Compositions (final answer right)",
+           "   composition          text   register  oracle-register  one pass (prompting)"]
+    for n, v in res["compositions"].items():
+        L_.append(f"   {n:20s} {v['text']:.2f}   {v['register']:.2f}      {v['oracle register']:.2f}"
+                  f"             {v.get('one pass (prompting the whole composition)', float('nan')):.2f}")
+    if "compositions with patches" in res:
+        L_.append("   with compiled patches (bare frames, no examples):")
+        for n, v in res["compositions with patches"].items():
+            L_.append(f"   {n:20s} {v['text']:.2f}   {v['register']:.2f}      {v['oracle register']:.2f}")
+    s = res["sequences"]["all families"]
+    L_ += ["", f"3. next applied k times ({s['tasks']} tasks, all 8 sequences)"]
+    for m in ("one pass (prompting)", "iterated, text", "iterated, register"):
+        L_.append(f"   {m:24s} " + " ".join(f"k{k}:{v:.2f}" for k, v in s[m].items()))
+    c = res["counting"]
+    L_ += ["", "4. How many steps from a to b"]
+    for m in ("one pass (prompting)", "loop until recognised (register)"):
+        L_.append(f"   {m:34s} " + " ".join(f"k{k}:{v:.2f}" for k, v in c[m].items()))
+    L_.append(f"   the loop never stopped on {c['never stopped']:.2f} of tasks")
+    if "compiled_next" in res:
+        cn = res["compiled_next"]
+        L_ += ["", f"5. Compiled next ('{Dt.NEXT_CUE}', block {cn['block']}, no examples in the frame); unseen-text KL "
+                   f"{cn['unseen_text_kl']:.1e}, top token unchanged {cn['unseen_text_top1_unchanged']:.3f}"]
+        for split in ("fit families", "test families"):
+            for m in ("no patch, text", "patch, iterated, text", "patch, iterated, register"):
+                L_.append(f"   [{split}] {m:26s} " + " ".join(f"k{k}:{v:.2f}" for k, v in cn[split][m].items()))
+    return L_
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--model", default=L.MODEL)
+    ap.add_argument("--revision", default=L.REVISION)
+    ap.add_argument("--library", help="a library.npz from compiler.py: also run the compositions with its patches")
+    ap.add_argument("--texts", help="texts.json from compiler.py (background for the compiled next)")
+    ap.add_argument("--vocab", type=int, default=3000, help="words used to fit the register")
+    ap.add_argument("--lams", type=float, nargs="+", default=[1e-3, 1e-2, 1e-1])
+    ap.add_argument("--kmax", type=int, default=6)
+    ap.add_argument("--per-k", type=int, default=6, help="start words per family and k")
+    ap.add_argument("--rank", type=int, default=4)
+    ap.add_argument("--refine", type=int, default=300)
+    ap.add_argument("--gen-tokens", type=int, default=48)
+    ap.add_argument("--no-compile", action="store_true", help="skip the compiled next")
+    ap.add_argument("--seed", type=int, default=0)
+    ap.add_argument("--tiny", action="store_true")
+    ap.add_argument("--out", default=os.path.join(HERE, "runs"))
+    a = ap.parse_args(argv)
+    began = time.time()
+    if a.tiny:
+        lm = L.tiny()
+        a.vocab, a.per_k, a.refine, a.gen_tokens, a.lams = 300, 2, 20, 8, [1e-2]
+    else:
+        say(f"loading {a.model} ...")
+        lm = L.load(a.model, a.revision)
+    folder = os.path.dirname(os.path.abspath(a.library)) if a.library else \
+        os.path.join(a.out, time.strftime("%Y%m%d-%H%M%S") + ("_tiny" if a.tiny else ""))
+    os.makedirs(folder, exist_ok=True)
+    if a.library and not a.texts and os.path.exists(os.path.join(folder, "texts.json")):
+        a.texts = os.path.join(folder, "texts.json")
+    m = Machine(lm, a, folder)
+
+    def dump():
+        with open(os.path.join(folder, "procedures.json"), "w", encoding="utf-8") as f:
+            json.dump(dict(m.res, settings=vars(a)), f, indent=1, ensure_ascii=False,
+                      default=lambda o: o.tolist() if hasattr(o, "tolist") else str(o))
+    m.fit_register(); dump()
+    say("compositions:")
+    m.res["compositions"] = m.compositions(); dump()
+    if a.library:
+        lib, info = C.load_library(a.library)
+        m.cue_of = dict(zip(info["relations"], info["cues"]))
+        m.res["compositions with patches"] = m.compositions(lib=lib, tag="patches"); dump()
+    say("sequences:")
+    m.sequences(); dump()
+    if not a.no_compile:
+        m.compile_next(); dump()
+    m.res["minutes"] = round((time.time() - began) / 60, 1)
+    dump()
+    lines = report(m.res)
+    with open(os.path.join(folder, "procedures.txt"), "w", encoding="utf-8") as f:
+        f.write("\n".join(lines) + "\n")
+    print("\n".join(lines))
+    print(f"\nWritten to {folder} (procedures.json, procedures.txt)")
+
+
+if __name__ == "__main__":
+    sys.stdout.reconfigure(errors="replace")
+    main()
+
+
+========================================
+FILE: requirements.txt
+========================================
+torch
+transformers>=4.51
+numpy
+matplotlib
+accelerate
+
+
+========================================
+FILE: run_all.py
+========================================
+"""The whole of ProceduralAImemory, one command:
+
+    python run_all.py            compiler (three protections, LoRA control) then procedures (registers, compositions,
+                                 iterated next, counting, compiled next), all into one runs/<time>/ folder
+    python run_all.py --tiny     random tiny model, plumbing only
+"""
+import os
+import sys
+
+import compiler
+import procedures
+
+
+def main(argv=None):
+    argv = list(sys.argv[1:] if argv is None else argv)
+    tiny = "--tiny" in argv
+    folder = compiler.main(argv)
+    extra = ["--tiny"] if tiny else []
+    procedures.main(extra + ["--library", os.path.join(folder, "library.npz")])
+
+
+if __name__ == "__main__":
+    sys.stdout.reconfigure(errors="replace")
+    main()
+
+
+========================================
+FILE: test_pam.py
+========================================
+"""Plumbing tests on a random tiny model.   python -m unittest test_pam"""
+import glob
+import os
+import tempfile
+import unittest
+from types import SimpleNamespace
+
+import numpy as np
+
+import lm as L
+import procedures as P
+
+
+class T(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.lm = L.tiny()
+        cls.m = P.Machine(cls.lm, SimpleNamespace(seed=0, tiny=True), "/tmp")
+
+    def test_slot_frame_puts_the_neutral_token_in_the_slot(self):
+        ids, pos = self.m.op_frame("zorp", [("big", "small")], None)
+        self.assertEqual(ids[pos], self.m.neutral_id)
+
+    def test_writing_the_slot_changes_only_with_a_vector(self):
+        rows = [self.m.op_frame("zorp", [], None)] * 2
+        v = np.random.default_rng(0).standard_normal((2, self.lm.d)).astype(np.float32) * 5
+        a = self.m.run(rows)
+        b = self.m.run(rows, writes=[None, None])
+        c = self.m.run(rows, writes=list(v), read=[9])
+        self.assertTrue(np.array_equal(a["top"], b["top"]))
+        self.assertEqual(c["states"][9].shape, (2, self.lm.d))
+        d = self.m.run(rows, writes=list(v), read=[9])
+        self.assertTrue(np.allclose(c["states"][9], d["states"][9]))
+        e = self.m.run(rows, read=[9])
+        self.assertFalse(np.allclose(c["states"][9], e["states"][9]))
+
+    def test_ridge_recovers_a_linear_map(self):
+        rng = np.random.default_rng(0)
+        X = rng.standard_normal((400, 20))
+        W = rng.standard_normal((20, 20))
+        B, xm, ym = P.ridge(X, X @ W + 1.0, 1e-8)
+        self.assertLess(np.abs((X - xm) @ B + ym - (X @ W + 1.0)).max(), 1e-4)
+
+    def test_whole_run(self):
+        import run_all
+        with tempfile.TemporaryDirectory() as d:
+            run_all.main(["--tiny", "--out", d])
+            folder = glob.glob(os.path.join(d, "*"))[0]
+            for f in ("report.txt", "procedures.txt", "library.npz", "texts.json"):
+                self.assertTrue(os.path.exists(os.path.join(folder, f)), f)
+
+
+if __name__ == "__main__":
+    unittest.main()
+
+
+========================================
+FILE: data\words.json
+========================================
+{"w": ["person", "group", "man", "location", "time", "year", "way", "day", "youth", "thing", "people", "eye", "form", "life", "head", "face", "part", "hand", "area", "child", "work", "number", "problem", "boy", "place", "line", "state", "foot", "figure", "water", "friend", "voice", "field", "side", "body", "world", "night", "soldier", "case", "house", "moment", "idea", "girl", "point", "program", "information", "school", "question", "word", "mind", "regiment", "interest", "woman", "type", "end", "surface", "nothing", "action", "door", "development", "family", "fact", "value", "result", "study", "church", "room", "experience", "death", "kind", "position", "change", "effect", "job", "country", "wife", "home", "material", "use", "officer", "light", "city", "spirit", "cell", "power", "hour", "level", "system", "reason", "arm", "government", "rate", "ground", "history", "week", "month", "tree", "war", "purpose", "company", "amount", "name", "age", "horse", "pressure", "century", "feeling", "thought", "business", "course", "mother", "plant", "force", "wall", "effort", "need", "section", "gun", "law", "period", "road", "method", "office", "society", "picture", "center", "activity", "minute", "difference", "money", "temperature", "street", "morning", "condition", "product", "fellow", "cost", "game", "leg", "sense", "heart", "air", "situation", "evidence", "increase", "enemy", "right", "window", "distance", "table", "today", "sound", "battle", "student", "view", "fear", "stress", "plan", "town", "meaning", "fire", "member", "attitude", "experiment", "direction", "attention", "matter", "quality", "data", "father", "rifle", "land", "function", "community", "mass", "art", "doctor", "car", "size", "literature", "manner", "patient", "scene", "paper", "report", "letter", "region", "success", "theory", "religion", "act", "industry", "training", "source", "statement", "price", "one", "wage", "movement", "back", "expression", "pattern", "record", "smoke", "stage", "degree", "audience", "range", "election", "event", "sort", "husband", "animal", "opportunity", "corner", "tone", "process", "basis", "mouth", "example", "blood", "item", "music", "nature", "shoulder", "words", "individual", "list", "growth", "film", "percent", "story", "army", "piece", "control", "subject", "feature", "answer", "party", "technique", "play", "strength", "performance", "means", "sample", "floor", "space", "wave", "property", "policy", "step", "book", "hair", "shelter", "treatment", "color", "education", "role", "summer", "order", "language", "trouble", "lip", "object", "possibility", "sun", "employee", "bed", "production", "rest", "procedure", "organization", "reaction", "term", "pain", "knee", "payment", "inch", "river", "shot", "character", "mile", "chance", "season", "importance", "much", "top", "song", "kid", "text", "dust", "finger", "court", "series", "analysis", "memory", "building", "particle", "site", "afternoon", "discussion", "existence", "research", "dictionary", "image", "shape", "volume", "hope", "attempt", "team", "rule", "set", "board", "trial", "ear", "circumstance", "manager", "emotion", "influence", "lieutenant", "look", "skill", "farm", "ship", "sky", "bank", "element", "claim", "love", "length", "sale", "difficulty", "future", "past", "requirement", "equipment", "son", "return", "ball", "column", "yard", "energy", "share", "structure", "distribution", "phase", "service", "hall", "argument", "radiation", "detail", "behavior", "coffee", "newspaper", "model", "loss", "captain", "dream", "muscle", "college", "fig", "income", "knowledge", "murder", "pound", "style", "factor", "noise", "unit", "aspect", "author", "artist", "clothes", "tax", "operation", "support", "title", "command", "trade", "edge", "concern", "arc", "desire", "nation", "tradition", "kitchen", "woods", "dog", "sight", "chapter", "tooth", "brother", "neighborhood", "relationship", "understanding", "half", "onset", "teacher", "lack", "victory", "charge", "portion", "atmosphere", "cloud", "depth", "presence", "cause", "demand", "fight", "mission", "news", "grass", "intensity", "tissue", "writer", "front", "approach", "contact", "class", "weight", "earth", "device", "labor", "plane", "general", "sea", "corporation", "glass", "judgment", "branch", "meeting", "reality", "soil", "flower", "sentence", "communism", "public", "achievement", "hotel", "oxygen", "stock", "block", "conclusion", "note", "concentration", "machine", "contrast", "decision", "operator", "speed", "marriage", "throat", "evening", "extent", "forest", "objective", "district", "variation", "box", "bond", "camp", "gas", "chair", "worker", "award", "concept", "score", "sign", "culture", "principle", "beginning", "communication", "explanation", "fool", "crowd", "relief", "blow", "failure", "flag", "flow", "spring", "brain", "facility", "observation", "population", "chest", "goal", "pair", "roof", "bullet", "progress", "parent", "village", "men", "polynomial", "spot", "reference", "capacity", "construction", "stem", "neck", "practice", "solution", "tube", "dollar", "faith", "page", "companion", "component", "congregation", "hill", "university", "county", "police", "serum", "defense", "bill", "heat", "response", "stone", "agent", "exercise", "absence", "danger", "truth", "guy", "staining", "task", "two", "balance", "second", "connection", "nose", "battery", "design", "reading", "opinion", "test", "rank", "provision", "affair", "benefit", "fund", "planning", "fence", "occurrence", "percentage", "probability", "remark", "species", "tale", "apartment", "chlorine", "feed", "shadow", "circle", "date", "trip", "breath", "curve", "stream", "vision", "silence", "store", "marketing", "assistance", "instant", "message", "weapon", "glance", "address", "hole", "reader", "speech", "wind", "authority", "error", "consideration", "variety", "bird", "couple", "director", "hero", "institution", "soul", "illusion", "notion", "bottle", "coat", "comment", "expense", "rain", "significance", "career", "dinner", "doubt", "hat", "lady", "petitioner", "phenomenon", "drug", "lung", "run", "issue", "account", "commission", "application", "club", "darkness", "limit", "lot", "assumption", "politics", "food", "fraction", "imagination", "anxiety", "steps", "citizen", "farmer", "services", "smile", "thyroid", "scale", "union", "content", "row", "instrument", "network", "weakness", "secretary", "stomach", "suffering", "department", "maturity", "struggle", "ability", "detective", "diameter", "liberal", "band", "check", "extension", "square", "protection", "respect", "appearance", "agency", "drink", "market", "painting", "shoe", "show", "description", "duty", "gesture", "supply", "freedom", "management", "personnel", "folklore", "gram", "saline", "troops", "valley", "cover", "flight", "sheet", "peace", "rage", "rear", "chicken", "emphasis", "good", "exception", "god", "guest", "recommendation", "will", "fluid", "official", "wavelength", "disease", "firm", "movie", "pond", "bit", "fall", "passage", "attack", "pocket", "motion", "agreement", "relation", "train", "cry", "left", "pleasure", "aid", "appeal", "competition", "dirt", "employment", "fashion", "help", "president", "wagon", "consequence", "frequency", "years", "belief", "candidate", "decade", "detergent", "hospital", "shooting", "cattle", "customer", "fighting", "division", "exchange", "host", "beam", "arrangement", "humor", "suggestion", "player", "characteristic", "sleep", "threat", "wood", "wound", "comparison", "integration", "snow", "unity", "investigation", "joy", "owner", "project", "tomorrow", "composer", "desk", "thousand", "winter", "grade", "security", "association", "background", "cup", "flux", "ice", "dark", "estimate", "occasion", "sin", "station", "distinction", "economy", "hen", "session", "sketch", "advantage", "anger", "blanket", "expenditure", "holder", "justice", "majority", "radio", "baseball", "independence", "jury", "leader", "mud", "neighbor", "recreation", "reply", "self", "vacation", "daughter", "protein", "while", "drive", "turn", "wing", "credit", "blue", "capital", "standard", "transfer", "confidence", "sequence", "visit", "writing", "cheek", "discovery", "drama", "identity", "leadership", "tendency", "wire", "bastard", "choice", "planet", "powder", "quantity", "resource", "warning", "apparatus", "barn", "camera", "conviction", "debate", "environment", "female", "incident", "instance", "bedroom", "corpse", "hundred", "tsunami", "lead", "bar", "key", "queen", "representation", "chain", "impression", "pool", "preparation", "establishment", "formation", "generation", "king", "substance", "pace", "confusion", "contribution", "article", "path", "sex", "contract", "cow", "milk", "mistake", "philosophy", "present", "responsibility", "steel", "surprise", "sympathy", "consciousness", "definition", "efficiency", "health", "metal", "ratio", "shear", "status", "porch", "values", "velocity", "base", "resolution", "guard", "brush", "recognition", "reflection", "start", "tongue", "rock", "staff", "coach", "injury", "park", "aim", "coast", "excitement", "file", "plot", "tool", "trend", "egg", "finding", "flesh", "fog", "leaf", "meal", "mood", "reduction", "sister", "snake", "arrow", "bee", "category", "comedy", "crime", "despair", "manufacturer", "observer", "specialist", "spectrum", "symbol", "truck", "conversation", "cop", "doctrine", "expert", "fist", "historian", "oxidation", "salesman", "weather", "touch", "shell", "discharge", "drop", "shade", "formula", "taste", "entry", "hearing", "safety", "skin", "strip", "sum", "tension", "march", "search", "target", "crew", "dance", "gate", "height", "imitation", "interval", "conscience", "creature", "dress", "garden", "horror", "recording", "slave", "atom", "curiosity", "laboratory", "loan", "membership", "telephone", "three", "total", "brigade", "funds", "measurement", "professor", "sewage", "sir", "whisky", "shift", "seat", "stick", "bottom", "cat", "combination", "conflict", "hit", "complement", "proof", "race", "demonstration", "favor", "gold", "pitcher", "campaign", "conception", "impact", "instruction", "beauty", "current", "dignity", "entrance", "improvement", "liquor", "motive", "proposal", "theology", "violence", "basement", "being", "clarity", "context", "hut", "machinery", "musician", "mystery", "necessity", "outcome", "shore", "talent", "tangent", "advice", "beer", "factory", "hatred", "tumor", "uniform", "plate", "mark", "frame", "master", "load", "root", "baby", "sport", "wheel", "care", "impulse", "watch", "driver", "examination", "mixture", "proportion", "seed", "texture", "vote", "civilization", "honor", "iron", "landscape", "lesson", "laugh", "magnitude", "oath", "signal", "veteran", "cent", "collage", "committee", "crisis", "density", "earthquake", "editor", "equivalent", "mine", "mountain", "novel", "schedule", "tent", "antibody", "journey", "photograph", "pistol", "prevention", "someone", "call", "release", "stand", "strain", "bag", "measure", "brass", "notice", "opposition", "possession", "bunk", "deduction", "first", "magazine", "mess", "nucleus", "origin", "suit", "implication", "jacket", "rhythm", "selection", "sensation", "disk", "folk", "horizon", "interpretation", "representative", "residence", "active", "antenna", "conference", "hunting", "luck", "outlook", "producer", "protest", "din", "drinking", "interior", "million", "personality", "philosopher", "promise", "yesterday", "alternative", "cigarette", "cloth", "concrete", "inning", "psychologist", "sidewalk", "suburb", "pass", "flash", "rise", "conversion", "star", "plug", "presentation", "stall", "walk", "advance", "principal", "version", "barrel", "crash", "nest", "obligation", "perception", "satisfaction", "sensitivity", "tip", "ace", "approval", "champion", "classification", "collection", "copy", "insight", "liquid", "middle", "objection", "oil", "painter", "scope", "toe", "troop", "vehicle", "ceremony", "disaster", "fate", "glory", "haste", "invention", "partner", "roar", "shame", "sheep", "solid", "studio", "television", "avocado", "catcher", "combat", "defeat", "essay", "feeding", "fish", "four", "gradient", "interaction", "island", "laughter", "legend", "pause", "plenty", "priest", "slope", "stranger", "acre", "aircraft", "automobile", "cancer", "clock", "courage", "dozen", "flame", "graph", "helium", "lawyer", "shirt", "stairs", "yes", "horn", "projection", "cap", "core", "tie", "pile", "boot", "button", "comfort", "settlement", "sphere", "administration", "drawing", "habit", "saddle", "fiber", "grounds", "pride", "profile", "prospect", "smell", "talk", "theme", "transition", "dimension", "encounter", "firing", "mouse", "traffic", "brow", "destruction", "electricity", "formulation", "fruit", "gift", "salt", "actor", "boat", "cheer", "effectiveness", "era", "fiction", "foe", "lamp", "missile", "request", "supper", "symptom", "technology", "theorem", "viewpoint", "washing", "worry", "beach", "chin", "employer", "enough", "lawn", "myth", "pay", "poem", "poet", "relations", "rumor", "resistance", "exposure", "shock", "string", "composition", "pot", "fault", "stuff", "mode", "third", "creation", "damage", "grant", "identification", "indication", "mechanism", "orbit", "vein", "witness", "assurance", "commander", "fun", "indicator", "phrase", "rider", "suspicion", "vector", "wealth", "average", "bone", "dot", "enterprise", "enthusiasm", "evil", "guidance", "intention", "phone", "politician", "routine", "teaching", "thunder", "wonder", "advertising", "counterpart", "engineer", "holiday", "honey", "lie", "maid", "morality", "participation", "productivity", "railroad", "route", "sentiment", "spectator", "times", "vertex", "voyage", "applicant", "cafeteria", "camping", "cleaning", "infantry", "papers", "weekend", "round", "medium", "patch", "screen", "bell", "engagement", "focus", "ray", "abstraction", "assignment", "bench", "brand", "canvas", "dish", "flood", "intersection", "investment", "regulation", "sector", "trust", "appreciation", "double", "move", "prayer", "tape", "transportation", "ceiling", "engine", "joke", "liver", "nationalism", "profession", "purchase", "straw", "terror", "vacuum", "artillery", "chaos", "continuity", "dawn", "homer", "knife", "maximum", "mob", "playing", "revolution", "squad", "supplement", "tune", "universe", "vessel", "wit", "accident", "angle", "awareness", "exhibition", "fabric", "farming", "garage", "hours", "legislation", "lyric", "melody", "norm", "poetry", "sculpture", "strategy", "victim", "worship", "adventure", "breakfast", "criminal", "electron", "highway", "little", "lunch", "murderer", "prisoner", "private", "punishment", "subsection", "teenager", "tray", "vase", "quarter", "opening", "carrier", "stop", "pitch", "bridge", "cast", "deal", "depression", "escape", "post", "wash", "belt", "stretch", "addition", "cannon", "envelope", "grace", "lap", "passion", "receiver", "shower", "boss", "crest", "decomposition", "determination", "expedition", "gray", "reception", "scheme", "violation", "acquisition", "collector", "disc", "gain", "living", "medicine", "publication", "rating", "salvation", "sweat", "wisdom", "ammunition", "brightness", "builder", "calculation", "clay", "correlation", "criticism", "emergency", "estate", "exploration", "league", "manifold", "nerve", "patrol", "pottery", "privilege", "repetition", "storm", "testimony", "testing", "theatre", "amateur", "ambition", "arms", "childhood", "clue", "discrimination", "evaluation", "fee", "football", "hands", "lightning", "orchestra", "preaching", "scar", "scholarship", "socialism", "speaker", "triumph", "verb", "wine", "yell", "antigen", "cluster", "doorway", "downtown", "dwelling", "entity", "fluorescence", "furniture", "hay", "leather", "policeman", "prestige", "proprietor", "radar", "roadway", "suitcase", "thinking", "mate", "link", "tail", "foundation", "giant", "setting", "cycle", "heel", "organ", "rush", "trace", "belly", "dealer", "elbow", "harmony", "liberty", "occupation", "pipe", "spark", "tank", "threshold", "waste", "anticipation", "deputy", "expansion", "fortune", "gang", "minister", "posture", "antagonist", "bunch", "client", "code", "cold", "democracy", "denomination", "departure", "excuse", "fan", "fighter", "fury", "grave", "headquarters", "investigator", "killing", "loyalty", "marble", "prize", "qualification", "red", "retirement", "ritual", "sake", "shop", "slavery", "spectacle", "survey", "survival", "theater", "trail", "usage", "vocabulary", "west", "adult", "camper", "commerce", "dead", "fallout", "guilt", "hunger", "interview", "male", "navy", "opera", "physics", "piano", "potential", "rebellion", "relative", "sand", "shutter", "ton", "uncertainty", "volley", "voltage", "warfare", "apprentice", "authorities", "businessman", "complexity", "consumer", "electronics", "leaders", "lots", "mean", "mist", "now", "pollen", "reporter", "salary", "stimulus", "taxpayer", "thermometer", "thief", "break", "track", "spread", "hold", "separation", "trap", "acceptance", "disturbance", "grip", "infection", "peak", "pull", "fringe", "lock", "replacement", "storage", "strike", "adjustment", "attraction", "birth", "challenge", "colony", "constituent", "denial", "fly", "inventory", "layer", "manifestation", "pen", "rag", "resonance", "reward", "well", "admission", "burden", "bush", "contempt", "deck", "devil", "expectation", "illustration", "rehabilitation", "virtue", "vitality", "zero", "admiration", "analyst", "barrier", "beef", "bomb", "bomber", "cellar", "cowboy", "enjoyment", "flexibility", "fraud", "fur", "hurry", "inquiry", "insurance", "jaw", "lover", "mention", "outfit", "pity", "placement", "pupil", "rabbit", "reputation", "retention", "secret", "sergeant", "soap", "stride", "substitute", "tracing", "treasury", "accuracy", "affairs", "agony", "banker", "birthday", "cash", "chart", "chimney", "clerk", "composite", "contest", "delight", "extreme", "gentleman", "governor", "haze", "ideal", "initiative", "judge", "menace", "minimum", "mirror", "molecule", "momentum", "obstacle", "odor", "organism", "panic", "patience", "phosphate", "plank", "removal", "rice", "servant", "similarity", "thanks", "thigh", "tragedy", "worth", "affection", "applause", "architect", "capitalism", "clothing", "corridor", "diarrhea", "dice", "educator", "gadget", "golf", "hate", "kidney", "listener", "mayor", "mineral", "pastor", "precision", "selling", "stare", "surgeon", "sword", "therapist", "viscosity", "voting", "wrist", "stroke", "card", "bow", "pole", "ring", "bay", "buffer", "explosion", "glow", "passing", "regard", "reservation", "translation", "appointment", "crop", "display", "margin", "radical", "utility", "bath", "beard", "blaze", "chamber", "convention", "fork", "intelligence", "interference", "output", "port", "proposition", "rail", "sacrifice", "stain", "alarm", "basket", "bitterness", "breast", "burst", "charm", "conductor", "costume", "cotton", "diet", "diffusion", "heritage", "killer", "orange", "penalty", "remainder", "rent", "stimulation", "temple", "wish", "administrator", "angel", "arrival", "bundle", "cabin", "capability", "close", "conspiracy", "contour", "contradiction", "council", "count", "critic", "engineering", "equation", "fellowship", "fragment", "harm", "heap", "irony", "lecture", "precaution", "revelation", "scholar", "synthesis", "temptation", "territory", "thrill", "travel", "tub", "accordance", "blockade", "brick", "chapel", "climate", "colleague", "commuter", "conduct", "cooperation", "curtain", "dancer", "deficiency", "disappointment", "discrepancy", "endeavor", "fever", "forehead", "handful", "harbor", "headache", "insect", "inside", "ivory", "maker", "martyr", "merit", "miracle", "misery", "monkey", "ocean", "outside", "pitching", "plight", "ration", "refund", "shelf", "shopping", "specificity", "specimen", "stature", "ten", "whole", "workshop", "wrath", "attorney", "axe", "chairman", "controversy", "cure", "cyclist", "dilemma", "divorce", "funeral", "gaze", "grandmother", "household", "ion", "livestock", "lookup", "merchant", "narrative", "nephew", "noon", "performer", "pillow", "preacher", "procurement", "revenge", "rookie", "sunlight", "surplus", "tire", "visitor", "willingness", "yellow", "twist", "shaft", "crack", "review", "blade", "match", "circuit", "introduction", "irritation", "absorption", "assembly", "bloom", "crystal", "gap", "pig", "restraint", "slice", "span", "spiral", "associate", "border", "condemnation", "correspondence", "curse", "discipline", "discretion", "green", "hip", "hurt", "library", "limitation", "log", "maintenance", "mercy", "monster", "mound", "pill", "platform", "registration", "silver", "spur", "blind", "calf", "cartridge", "caution", "complex", "custom", "decline", "dialogue", "distress", "dominance", "episode", "feel", "fit", "gathering", "kiss", "label", "landing", "leap", "license", "meter", "packet", "parameter", "pencil", "purse", "reach", "tear", "temper", "tract", "works", "anatomy", "assault", "bluff", "destiny", "die", "duration", "ecstasy", "ego", "glimpse", "herd", "hesitation", "hunter", "installation", "making", "monument", "motif", "paint", "particular", "peasant", "perfection", "permit", "persistence", "publisher", "recovery", "saving", "scream", "accomplishment", "ambassador", "ambiguity", "amendment", "announcement", "best", "blot", "booking", "budget", "cavalry", "cooling", "domination", "donor", "experimentation", "faculty", "fame", "foliage", "follower", "goodness", "hoof", "liberalism", "map", "monopoly", "ordering", "perspective", "priority", "profit", "republic", "scorn", "silk", "single", "submarine", "topic", "trance", "trustee", "uncle", "young", "accreditation", "ankle", "assistant", "athlete", "authenticity", "autumn", "blindness", "boredom", "buddy", "calibration", "chore", "cigar", "coin", "competence", "competitor", "consent", "cook", "creek", "curriculum", "enzyme", "freeway", "kitten", "messenger", "microscope", "midnight", "moisture", "physician", "poverty", "relevance", "resemblance", "resistor", "restaurant", "satire", "scientist", "sensor", "sheriff", "statistic", "tears", "textile", "therapy", "things", "valor", "vine", "voter", "wax", "roll", "runner", "counter", "corn", "execution", "slide", "suspension", "trick", "access", "drum", "filling", "limb", "mat", "net", "pilot", "realization", "rib", "ridge", "spray", "accent", "axis", "binding", "confession", "domain", "emission", "flock", "involvement", "lemon", "loading", "prohibition", "radius", "realism", "tea", "timber", "transmission", "trunk", "warmth", "academy", "bark", "bubble", "cage", "charcoal", "chill", "closet", "collapse", "convenience", "defect", "detection", "disappearance", "disposal", "distributor", "dose", "equilibrium", "excess", "graduation", "hell", "indifference", "interchange", "lighting", "litter", "paste", "pursuit", "readiness", "rejection", "ribbon", "risk", "skirt", "slit", "spell", "stump", "swell", "treasure", "variable", "want", "ward", "white", "yield", "alteration", "amplitude", "bishop", "boundary", "bulk", "bureaucracy", "carbon", "celebration", "chief", "coincidence", "collision", "compensation", "contention", "cruelty", "debt", "differentiation", "dragon", "east", "eternity", "favorite", "flavor", "glare", "glove", "grouping", "hypothesis", "intellect", "interruption", "junior", "lobby", "luxury", "nail", "outline", "ownership", "package", "parallel", "realm", "reminder", "repair", "restriction", "rotor", "safe", "saint", "script", "stability", "successor", "surge", "sweetheart", "symmetry", "tide", "turmoil", "venture", "anguish", "appendix", "assassin", "babe", "bathroom", "behalf", "blossom", "breeze", "cart", "commune", "computer", "corps", "dependence", "dislike", "dismay", "dosage", "drought", "earnings", "feather", "gag", "goat", "graduate", "happiness", "incentive", "ledger", "lumber", "masterpiece", "mercury", "merger", "meteor", "motor", "permission", "petition", "pine", "proclamation", "profits", "quarterback", "rehearsal", "resident", "ride", "royalty", "rushing", "science", "shipment", "shortage", "sigh", "singing", "six", "stove", "stupidity", "surroundings", "timing", "tournament", "vapor", "whisper", "algae", "ant", "champagne", "chemical", "conservatism", "dancing", "diagram", "dialect", "efficacy", "eggs", "elite", "entertainment", "entrepreneur", "escalation", "feat", "feelings", "firearm", "frenzy", "gland", "grin", "hormone", "hue", "hydrogen", "illness", "inference", "locality", "losses", "luggage", "mama", "nightclub", "novelist", "pope", "popularity", "quarters", "questioning", "recruitment", "resentment", "rpm", "sandwich", "senate", "senator", "standpoint", "stereotype", "supervision", "then", "tomb", "torso", "towel", "whiskey", "workout", "zinc", "slip", "pit", "split", "bull", "collar", "draw", "channel", "last", "bolt", "high", "knot", "rack", "richness", "submission", "switch", "allowance", "bulb", "canon", "circulation", "conjunction", "declaration", "descent", "ruin", "transport", "trough", "bang", "cement", "chorus", "circus", "climax", "commitment", "complaint", "complication", "confirmation", "conformity", "decay", "dedication", "echo", "ensemble", "foil", "genius", "gown", "import", "isolation", "logic", "mail", "maneuver", "modulation", "mount", "push", "rat", "simplicity", "subdivision", "succession", "throw", "architecture", "array", "authorization", "breakdown", "compass", "contractor", "cord", "decrease", "edition", "embarrassment", "generator", "immunity", "inhibition", "interpreter", "lamb", "lens", "lump", "modifier", "needle", "palace", "paradigm", "promotion", "romance", "sincerity", "sorrow", "speculation", "suite", "superiority", "tin", "toast", "toilet", "witch", "worm", "acceleration", "adjunct", "agriculture", "cane", "chemistry", "compound", "concentrate", "cortex", "couch", "curb", "defiance", "disagreement", "disorder", "dive", "diversion", "dividend", "drawer", "encouragement", "epoch", "fantasy", "fingerprint", "freight", "frustration", "ghetto", "globe", "gossip", "handling", "hemisphere", "innocence", "intake", "justification", "ladder", "lapse", "loneliness", "mastery", "minority", "mortar", "motivation", "nickel", "nine", "partnership", "plasma", "portal", "professional", "prominence", "revision", "rose", "scent", "serpent", "sewer", "shield", "shielding", "sugar", "survivor", "thumb", "toss", "tower", "tribute", "trigger", "unknown", "validity", "verse", "withholding", "adjective", "arrest", "artery", "badge", "ballet", "beast", "blame", "bud", "burial", "chase", "coal", "colors", "commissioner", "compartment", "completion", "comprehension", "compromise", "correspondent", "counsel", "criterion", "daylight", "debut", "elevator", "emblem", "evolution", "filter", "fishing", "flurry", "foam", "fulfillment", "grief", "holster", "ideology", "inability", "incidence", "indictment", "infiltration", "intent", "intuition", "invitation", "jurisdiction", "lad", "lane", "learning", "leisure", "magician", "mamma", "marketplace", "marshal", "mechanics", "militia", "nonsense", "original", "pan", "pasture", "patent", "poison", "praise", "prey", "proceedings", "province", "receipt", "refusal", "rein", "revenue", "ripple", "rope", "ruler", "scrutiny", "silhouette", "sleeve", "stereo", "stocking", "twenties", "uptake", "vegetable", "wrong", "acting", "additive", "airplane", "altercation", "aluminum", "ambush", "anniversary", "appetite", "arts", "battlefield", "bicycle", "breathing", "cafe", "canyon", "checklist", "classroom", "concert", "container", "continent", "cousin", "cows", "datum", "debris", "documentary", "driveway", "dusk", "epidemic", "financing", "fireplace", "fuel", "graphite", "greeting", "grenade", "gunfire", "hallway", "human", "ignorance", "immigrant", "instructor", "integer", "jeep", "legislature", "liter", "manners", "min", "monk", "nitrogen", "outreach", "paragraph", "potassium", "psychology", "razor", "reactionary", "reasoning", "reflex", "refugee", "regret", "reserves", "retailer", "robber", "shutdown", "skull", "sofa", "solidarity", "sovereign", "statue", "statute", "summary", "taxi", "trader", "try", "usefulness", "virgin", "warehouse", "crown", "cutting", "bowl", "pickup", "stamp", "swing", "elevation", "hammer", "inclination", "seal", "slug", "capsule", "correction", "displacement", "drift", "fold", "fusion", "print", "reserve", "slot", "cable", "clip", "diamond", "distortion", "guide", "induction", "joint", "kick", "kingdom", "penetration", "turning", "aggression", "annoyance", "carriage", "charity", "comb", "copper", "craft", "cult", "ending", "familiarity", "neglect", "obstruction", "offense", "ordinary", "poll", "reinforcement", "rocket", "rubber", "running", "stake", "tag", "thrust", "toy", "accumulation", "alignment", "approximation", "ass", "assessment", "bearer", "black", "cabinet", "castle", "claw", "coming", "cone", "consistency", "dispatch", "document", "duck", "empire", "fatigue", "fitness", "ghost", "humiliation", "instrumentation", "muzzle", "north", "novelty", "omission", "opposite", "outlet", "palm", "precedent", "preference", "primary", "racket", "reservoir", "sailing", "seizure", "sink", "thickness", "thread", "vanity", "ventilation", "abandonment", "acquaintance", "aisle", "analogy", "anchor", "banner", "biology", "boost", "cab", "catastrophe", "characterization", "cleaner", "coconut", "cohesion", "consultation", "counselor", "decoration", "demon", "detector", "executive", "exemption", "finance", "five", "fox", "framework", "halo", "hazard", "hollow", "housing", "ingredient", "injection", "inmate", "innovation", "insistence", "invasion", "lemma", "lid", "locker", "meat", "mill", "millennium", "mistress", "offer", "offspring", "onslaught", "ounce", "parade", "patron", "pavement", "progression", "prosecution", "pump", "purity", "reform", "sailor", "sampling", "satellite", "shaving", "sickness", "slaughter", "sod", "south", "specialization", "suspense", "swallow", "tally", "tenant", "tour", "treason", "user", "virus", "wake", "wardrobe", "wedding", "welfare", "zeal", "abandon", "acid", "affiliation", "aide", "ally", "amusement", "awe", "balloon", "ballot", "breadth", "brutality", "bureau", "candle", "catalogue", "cathedral", "certainty", "china", "chord", "collaboration", "comedian", "computation", "constant", "cooperative", "dear", "decency", "decorator", "delay", "desperation", "developer", "diplomat", "dispute", "dough", "drunk", "due", "endurance", "exploitation", "farewell", "fill", "flask", "freak", "grease", "greatness", "heating", "hide", "hierarchy", "inspector", "integrity", "journalism", "journalist", "kill", "magic", "mailbox", "miss", "morale", "mortality", "nerves", "nightmare", "oak", "opponent", "overall", "parasite", "parking", "peer", "perfume", "planner", "plantation", "polarity", "polarization", "pork", "portrait", "predecessor", "prophet", "prosperity", "publicity", "pussy", "rebel", "recruit", "resume", "revolver", "robe", "scandal", "scenery", "secretion", "segment", "sermon", "shipping", "shouting", "sponsor", "steroid", "strife", "superintendent", "swamp", "throttle", "tobacco", "touchdown", "trademark", "urge", "vacancy", "volunteer", "waist", "wait", "waiter", "acres", "airport", "amp", "arithmetic", "aunt", "avoidance", "backyard", "bacon", "blur", "brakes", "cave", "cemetery", "cheering", "cholesterol", "chromium", "coefficient", "comforts", "commentary", "commercial", "commodity", "communist", "compliment", "contraception", "contraceptive", "cooking", "cottage", "counseling", "coward", "decree", "defendant", "desert", "diagnosis", "economist", "editorial", "eyes", "gambling", "garment", "glasses", "governed", "grandfather", "guardian", "gym", "handle", "idiot", "imagery", "infield", "instinct", "lantern", "lat", "liking", "longing", "lore", "manpower", "mathematics", "medal", "meet", "merchandise", "micron", "microphone", "mixing", "monitoring", "mortgage", "outset", "pains", "passenger", "pension", "playwright", "propaganda", "prosecutor", "psychiatrist", "questionnaire", "ranch", "revolt", "rug", "ruling", "sending", "sophomore", "spree", "subsystem", "supremacy", "tactic", "tuberculosis", "tubing", "ulcer", "vicinity", "widow", "width", "youngster", "cut", "draft", "flare", "grain", "spike", "beat", "finish", "pack", "press", "withdrawal", "bass", "derivation", "tap", "caller", "clutch", "delivery", "flat", "register", "rendering", "retreat", "web", "bearing", "blast", "jerk", "jet", "nut", "orientation", "overhead", "reel", "sweep", "torment", "accounting", "bat", "bend", "capture", "crib", "cross", "cube", "designer", "deviation", "drone", "elimination", "flap", "illumination", "intervention", "intrusion", "journal", "knock", "plaster", "pony", "pulp", "rally", "spine", "strand", "termination", "ticket", "tolerance", "transformation", "valve", "vent", "whip", "accelerator", "bum", "certification", "clash", "culmination", "devotion", "disposition", "enclosure", "escort", "filing", "flank", "folly", "hostility", "initiation", "input", "interface", "jam", "knob", "landmark", "mast", "modification", "mover", "niche", "potency", "prescription", "presumption", "printing", "quiet", "raise", "rotation", "sanction", "saturation", "sole", "stool", "streak", "terminal", "tick", "urgency", "altitude", "appropriation", "ash", "attendant", "backing", "bounce", "buffalo", "buildup", "clearing", "concession", "conquest", "conservation", "constitution", "contrary", "crow", "deformation", "dependency", "depreciation", "destination", "elder", "embrace", "evacuation", "fat", "flair", "goose", "granny", "gravity", "guarantee", "hail", "halt", "hardware", "idol", "imprisonment", "inscription", "kickoff", "lake", "leave", "linen", "native", "nomination", "nun", "obedience", "opener", "outpost", "packing", "pane", "pea", "picnic", "pirate", "planting", "plumbing", "polish", "pore", "quart", "renewal", "repository", "resignation", "seriousness", "setup", "short", "spraying", "standing", "syntax", "testament", "triple", "tumult", "weed", "wool", "abortion", "accusation", "adolescence", "agenda", "album", "alcohol", "ancestry", "apex", "assertion", "attribute", "bargain", "barrage", "basketball", "bedding", "berry", "borough", "bouquet", "bread", "breakup", "bride", "broadcast", "butter", "caliber", "calm", "cape", "captivity", "carpet", "catalog", "certificate", "charger", "chosen", "chunk", "classic", "clause", "communion", "compassion", "consolation", "creed", "cyst", "defender", "diary", "disbelief", "discomfort", "donation", "dungeon", "eccentric", "elegance", "elephant", "equality", "extract", "facade", "facet", "flowering", "fort", "freshman", "gender", "genus", "growing", "guess", "gunman", "harness", "heir", "hem", "hinge", "humility", "implementation", "infancy", "inlet", "knight", "lecturer", "lint", "loaf", "loophole", "loot", "maiden", "maple", "milestone", "mining", "mischief", "missionary", "mph", "mythology", "newcomer", "nuisance", "nurse", "ordeal", "ore", "par", "parish", "pathway", "pear", "penny", "phantom", "plaque", "prison", "privacy", "proliferation", "prophecy", "prose", "psyche", "python", "raid", "railing", "regime", "reliance", "remedy", "residue", "robbery", "romantic", "scan", "sec", "secrecy", "senior", "sensing", "seven", "shred", "sock", "spy", "squirrel", "starvation", "subordinate", "subway", "suicide", "supervisor", "technician", "teens", "tempo", "terms", "thesis", "thirst", "tractor", "typography", "tyranny", "utilization", "vice", "villain", "vowel", "vulnerability", "weir", "abyss", "actress", "adhesive", "ambulance", "ammo", "attacker", "availability", "bacteria", "biography", "biopsy", "bloodstream", "blowing", "buying", "calcium", "cargo", "chrome", "cliff", "coffin", "compost", "congressman", "consensus", "conservative", "consultant", "contemporary", "convert", "cps", "dad", "darling", "demeanor", "dentist", "dictatorship", "disability", "disadvantage", "doom", "dozens", "drainage", "eating", "economics", "elasticity", "electrode", "enforcement", "epic", "explorer", "eyebrow", "farmhouse", "feasibility", "fiat", "flashlight", "flour", "fortress", "foyer", "friendship", "genesis", "geometry", "gravel", "graveyard", "guitar", "gust", "havoc", "headline", "infant", "inn", "insulin", "intellectual", "investor", "jail", "landlord", "lord", "mainland", "masses", "metaphor", "midst", "might", "misconception", "moth", "museum", "outskirts", "oval", "owl", "ozone", "paradox", "patriotism", "persecution", "photo", "physicist", "pigeon", "pimp", "platinum", "plumber", "polls", "popping", "prejudice", "pricing", "proceeds", "proverb", "prowess", "quake", "rationale", "refrain", "rescue", "researcher", "respects", "retaliation", "savings", "sediment", "setback", "shout", "singer", "skeptic", "slab", "slowing", "sponsorship", "spouse", "stable", "staircase", "starting", "storyline", "striving", "tendon", "tonight", "tourist", "trait", "traveler", "treasurer", "treaty", "tuning", "turbine", "unemployment", "uniqueness", "vengeance", "violin", "vitamin", "wallpaper", "warrior", "waterfall", "whereabouts", "whore", "wildlife", "windshield", "bite", "butt", "chip", "deposit", "mold", "attachment", "dock", "flush", "rig", "can", "dash", "gum", "inspiration", "peg", "reverse", "rod", "shit", "upset", "backbone", "basin", "blackout", "boom", "brake", "buff", "burn", "citation", "closing", "cultivation", "detachment", "fix", "freshness", "hint", "index", "lineage", "madness", "marrow", "mosaic", "portrayal", "refinement", "restoration", "rim", "signature", "smash", "sophistication", "stack", "stay", "stiffness", "trio", "arch", "aspiration", "bean", "bent", "bid", "bus", "cardinal", "click", "colon", "confinement", "consumption", "continuation", "coordination", "distraction", "dove", "down", "emergence", "enlargement", "essence", "excavation", "exposition", "facing", "fare", "feast", "fountain", "gutter", "harvest", "honour", "hoop", "inheritance", "instability", "installment", "intimidation", "jade", "juice", "latitude", "loft", "marking", "mask", "migration", "ministry", "nude", "open", "outrage", "parcel", "partition", "percussion", "porter", "portfolio", "prick", "prime", "pulse", "purification", "quotation", "recorder", "redundancy", "rendition", "scrape", "severity", "shin", "shovel", "sitting", "still", "sting", "strap", "subscription", "substrate", "superior", "surrender", "token", "torch", "tread", "triangle", "trim", "turkey", "turnover", "vegetation", "veil", "verge", "video", "warrant", "abundance", "accessory", "adoption", "alien", "allocation", "apology", "armor", "attainment", "attendance", "attic", "automation", "bankruptcy", "berth", "blend", "booth", "breakthrough", "brilliance", "cake", "calendar", "captive", "carving", "championship", "chatter", "choir", "clam", "clap", "cockpit", "combustion", "consolidation", "contamination", "controller", "convertible", "coupling", "courtesy", "coverage", "cracking", "cream", "currency", "dam", "designation", "determinant", "diplomacy", "discourse", "disguise", "dissent", "dodge", "downfall", "drafting", "duct", "enactment", "esteem", "eve", "exhaustion", "expiration", "fancy", "fascination", "fencing", "finale", "flaw", "flick", "founder", "franchise", "friction", "frog", "frost", "galaxy", "garbage", "grape", "grinding", "groove", "grunt", "gut", "handicap", "hardship", "hawk", "heartbeat", "hedge", "hike", "hive", "hobby", "humanity", "hysteria", "imperialism", "inconvenience", "jab", "jar", "jelly", "keeping", "keynote", "kit", "lance", "lease", "leash", "lodging", "loser", "major", "notation", "nymph", "orgy", "palette", "pearl", "pedigree", "pet", "pigment", "pink", "pinpoint", "pounding", "precedence", "propagation", "ramp", "ransom", "rigor", "ringing", "rot", "roundup", "rut", "sadness", "sage", "sail", "salon", "scraping", "seam", "sinking", "solidity", "soup", "sparkle", "specialty", "squadron", "swelling", "symbolism", "tan", "terrace", "thaw", "tit", "toll", "torrent", "transit", "trench", "twilight", "umbrella", "urging", "winner", "worst", "abdomen", "abstract", "adherence", "advocate", "allegation", "assist", "audit", "bachelor", "banana", "banging", "banquet", "barley", "bathing", "battalion", "batter", "batting", "believer", "beneficiary", "betrayal", "bin", "blonde", "blues", "boarding", "bombing", "brief", "broadcasting", "bronze", "brushing", "brute", "bucket", "buckle", "build", "buzz", "cadre", "cancellation", "cartoon", "cavern", "charter", "cheese", "chick", "chloride", "chute", "circumstances", "clown", "collusion", "comeback", "commentator", "completeness", "concussion", "configuration", "congestion", "contributor", "conveyor", "coop", "correctness", "coup", "coupon", "daring", "decrement", "depletion", "dictate", "dime", "disdain", "disregard", "ditch", "diversity", "duel", "duplication", "envy", "ethic", "excellence", "expectancy", "exterior", "faction", "feedback", "fermentation", "festival", "foreground", "fraternity", "gallon", "girlfriend", "glitter", "granite", "grappling", "grill", "grub", "gulp", "haircut", "hallmark", "handwriting", "helm", "helper", "herb", "heroine", "hiding", "hitter", "honesty", "honeymoon", "hub", "humming", "hypocrisy", "imposition", "injustice", "ink", "insult", "irrigation", "jealousy", "jewel", "john", "ken", "keyboard", "landslide", "layout", "lesion", "liaison", "licking", "lion", "local", "localization", "lust", "magnet", "manual", "manufacture", "manuscript", "mare", "maze", "mechanic", "medication", "mentality", "microwave", "miniature", "modern", "monarch", "nausea", "negligence", "negotiation", "nod", "notebook", "noun", "nozzle", "nursery", "optimism", "orb", "orderly", "outsider", "pacing", "parliament", "parody", "pathology", "patter", "paw", "pharmacy", "physique", "pioneer", "plastic", "potato", "poultry", "prediction", "programming", "projectile", "promoter", "puppy", "purple", "raft", "railway", "rainbow", "recipient", "recourse", "relic", "responsiveness", "reunion", "rhyme", "ridicule", "roaring", "runoff", "sanitation", "savage", "scaffold", "scarf", "scrimmage", "sedan", "shading", "shaking", "sham", "shepherd", "showcase", "showing", "sill", "slump", "spacing", "spoke", "stabilization", "stern", "stiff", "strut", "stunt", "swarm", "tableau", "tactics", "tenth", "tenure", "tiger", "tomato", "tuition", "upkeep", "valuation", "variability", "vest", "veto", "violet", "win", "wings", "wizard", "wrestling", "academic", "ache", "activism", "advertisement", "airs", "ancestor", "angst", "anthropology", "arthritis", "attire", "auto", "auxiliary", "avail", "backstage", "bad", "bartender", "bathtub", "beverage", "bibliography", "blob", "bouncing", "brown", "buggy", "bulletin", "burglary", "campus", "capacitor", "civilian", "clergy", "clubhouse", "commuting", "compress", "conditioning", "conductivity", "continuum", "coolant", "coordinate", "counting", "countryside", "courtyard", "creativity", "crusher", "cupboard", "daddy", "damned", "deadline", "deadlock", "deaf", "deer", "deity", "dependent", "dessert", "details", "dew", "diabetic", "diam", "disabled", "discontent", "disgrace", "dissatisfaction", "dung", "eclipse", "entirety", "ethos", "executor", "expertise", "exploit", "fascism", "fastball", "flu", "fluoride", "founding", "fright", "fundamentals", "gauss", "gee", "goddess", "gourmet", "grandma", "gratitude", "guts", "habitat", "happening", "haunt", "heavens", "heights", "homeland", "hurricane", "illustrator", "implement", "inception", "incompetent", "intermediate", "interviewer", "jeopardy", "kissing", "knack", "lab", "laying", "liar", "lifetime", "likelihood", "lipstick", "locale", "majors", "malaria", "manufacturing", "mating", "measuring", "melee", "memorandum", "miner", "minor", "mobility", "mommy", "moral", "morals", "mortal", "mosquito", "motto", "musical", "national", "newsletter", "nineteen", "nostalgia", "numbering", "outcry", "outfield", "parachute", "paradise", "parts", "patriot", "payday", "pie", "pilgrimage", "populace", "processing", "produce", "prostitution", "prototype", "quiz", "ready", "rebuilding", "receipts", "refrigerator", "reliability", "repeat", "roadside", "rooftop", "rooms", "rooting", "roster", "sabotage", "saga", "saliva", "scores", "shotgun", "showdown", "siege", "sip", "slight", "sniper", "songwriter", "soundtrack", "spelling", "spiritual", "stadium", "stead", "steak", "storefront", "suffix", "supernatural", "supplier", "surveillance", "susceptibility", "swirl", "synagogue", "synonym", "tact", "tapping", "tariff", "tavern", "teammate", "telegram", "tense", "terminology", "terrain", "thirty", "tons", "trading", "transaction", "typing", "uplifting", "velvet", "vendor", "wages", "waiting", "wallet", "wastewater", "watching", "watt", "weave", "weekly", "wise", "writ", "zoo", "snap", "lift", "catch", "hood", "loop", "pin", "scratch", "brace", "inversion", "pick", "sack", "sleeper", "hack", "hook", "panel", "reversal", "squeeze", "affinity", "closure", "crossing", "hitch", "mantle", "pad", "perch", "replication", "roller", "starter", "sucker", "wedge", "burning", "coil", "corruption", "drag", "eruption", "feeder", "flip", "gig", "matrix", "mint", "rap", "scoop", "splash", "tang", "agitation", "blessing", "breeding", "bug", "cant", "cipher", "complexion", "confrontation", "crab", "dissolution", "dresser", "ease", "flourish", "gauge", "gem", "impairment", "imprint", "junction", "leak", "mesh", "molding", "offence", "pillar", "premium", "punk", "recession", "relay", "reproduction", "shooter", "staple", "steward", "stripe", "stub", "supporter", "tackle", "torture", "transcription", "zombie", "affirmation", "arena", "arousal", "assay", "aviation", "ban", "better", "binder", "bound", "bout", "buck", "cavity", "chap", "coating", "contraction", "coral", "cork", "crush", "cylinder", "default", "deficit", "derivative", "dial", "discount", "dismissal", "disruption", "divergence", "dope", "drain", "eagle", "enamel", "erosion", "exclusion", "fair", "fairness", "fifth", "fixing", "fixture", "fleet", "flutter", "fragmentation", "fuss", "fuzz", "gear", "genre", "gospel", "hacker", "indentation", "inflation", "interrogation", "invocation", "kettle", "legion", "lightweight", "lineman", "liner", "menu", "moderation", "moon", "morphology", "notch", "offering", "orphan", "pop", "preservation", "regular", "resort", "riot", "sampler", "scrap", "simulation", "slate", "slick", "specification", "sponge", "sweetness", "tablet", "toughness", "troll", "variant", "vault", "vibration", "wand", "whipping", "whirl", "wreck", "zone", "abuse", "acidity", "adaptation", "aggregate", "ape", "aperture", "appraisal", "athletics", "backlog", "baggage", "baseline", "batch", "beacon", "bead", "bidding", "billion", "bleach", "boxer", "breach", "brink", "brokerage", "buffet", "bunker", "bypass", "cabbage", "cache", "calculus", "carnival", "catching", "checkout", "chocolate", "chuck", "circumference", "clearance", "coalition", "coma", "combine", "compact", "compliance", "con", "conditioner", "congress", "convoy", "cookie", "cooler", "crawl", "crunch", "crust", "cushion", "custody", "dealings", "dean", "debacle", "deceit", "delta", "dent", "differential", "diligence", "dispersion", "dissemination", "dwarf", "ebony", "embodiment", "equity", "equivalence", "exit", "expulsion", "fake", "ferment", "firewall", "flute", "flyer", "footing", "footprint", "forte", "fourth", "frontier", "funnel", "gal", "germ", "giveaway", "giving", "going", "grading", "grate", "grille", "groin", "groom", "groundwork", "ham", "heading", "hop", "hurdle", "incarnation", "incorporation", "inset", "insulation", "intimacy", "kale", "knit", "labour", "lag", "launching", "lever", "liability", "liberation", "lure", "makeup", "mandate", "marker", "masking", "memorial", "mileage", "mitigation", "mockery", "multiplication", "multitude", "narrowing", "navigation", "navigator", "neutrality", "northeast", "notification", "nursing", "octave", "oppression", "ordinance", "organizer", "packaging", "pagan", "pang", "pap", "pardon", "payroll", "pedestal", "peril", "photography", "pier", "pinnacle", "pollution", "pose", "poster", "pouch", "preserve", "prevalence", "primer", "processor", "prop", "proximity", "punch", "puppet", "quota", "radiator", "raising", "reconstruction", "redemption", "referee", "regulator", "reign", "repression", "rift", "ruby", "salmon", "scenario", "schooling", "scout", "shark", "sleeping", "soaking", "solitude", "solo", "southeast", "southwest", "sovereignty", "special", "spice", "spider", "spoon", "squat", "strawberry", "sunshine", "tease", "teasing", "tee", "temperament", "throne", "tile", "timer", "treadmill", "trimming", "trot", "turbulence", "turf", "vigor", "visibility", "walnut", "wart", "watcher", "watershed", "wheat", "wink", "wolf", "wrap", "wrapper", "adulthood", "adventurer", "adversity", "aerial", "aggregation", "allegiance", "alley", "alpha", "amber", "ambiance", "apple", "aroma", "asphalt", "assortment", "autonomy", "avenue", "axiom", "bait", "ballpark", "bash", "bear", "beating", "beau", "beetle", "beginner", "bet", "bias", "bidder", "blending", "boiler", "boiling", "bonus", "borrowing", "bottleneck", "bravery", "breed", "brig", "bully", "burner", "capitalist", "caravan", "casino", "caveat", "celebrity", "censorship", "cinema", "citrus", "classifier", "cloak", "comer", "composing", "confidentiality", "constellation", "contestant", "contingency", "contingent", "convent", "convict", "cosmos", "crate", "cricket", "cud", "cuff", "cur", "dab", "dagger", "dame", "dealing", "deed", "degradation", "delegation", "demolition", "depot", "destroyer", "deterioration", "diaper", "directory", "dishwasher", "dispenser", "distrust", "diving", "doll", "dropout", "duke", "dun", "ejaculation", "elm", "embassy", "enlightenment", "enrichment", "enrollment", "enthusiast", "ethics", "excursion", "exhibit", "fairy", "faithful", "felon", "fidelity", "fifty", "finishing", "flashback", "flashing", "flooring", "focusing", "folks", "following", "footage", "forwarding", "fostering", "fragrance", "framing", "fuse", "gamma", "generosity", "giver", "gnome", "greed", "grocery", "guru", "hare", "haul", "haven", "heater", "herald", "holding", "hookup", "imaging", "imbalance", "immigration", "imp", "inaugural", "inauguration", "incompetence", "inertia", "informant", "infrared", "intercourse", "intolerance", "intrigue", "italic", "jest", "jot", "judiciary", "jug", "junk", "labyrinth", "landscaping", "launcher", "laundry", "learner", "legitimacy", "letters", "likeness", "linebacker", "lineup", "lizard", "longevity", "looking", "lotion", "make", "mane", "manipulation", "marathon", "masculinity", "meditation", "membrane", "memoir", "merging", "misunderstanding", "mocker", "muff", "mutant", "myriad", "nationality", "negative", "neighbourhood", "nickname", "ninth", "nutrient", "oat", "occupancy", "odds", "outing", "overflow", "overload", "overthrow", "overtime", "paging", "parchment", "parenthesis", "participant", "persona", "physiology", "pickle", "plain", "playback", "playground", "plunge", "possible", "prank", "presidency", "pressing", "pretext", "pro", "proficiency", "protagonist", "psi", "pup", "quartz", "quest", "rallying", "rasp", "reducing", "reef", "remains", "renovation", "repayment", "reprint", "resilience", "resolve", "reviewer", "revival", "rubbish", "runaway", "safeguard", "sausage", "saver", "scramble", "screaming", "sect", "seeker", "sewing", "shaping", "shopper", "siding", "skepticism", "small", "smoking", "solvent", "souvenir", "speaking", "spear", "spending", "spite", "spotlight", "stance", "standby", "startup", "stealing", "stirring", "stitch", "stretching", "stylist", "subgroup", "substitution", "suction", "suspect", "sway", "swearing", "sweater", "syndrome", "takeover", "tanker", "tar", "thinker", "timetable", "tornado", "tug", "tumble", "tunnel", "twenty", "twin", "twisting", "undertaking", "underworld", "unrest", "urn", "vaccination", "validation", "verification", "vet", "viability", "viewer", "vinegar", "vintage", "vinyl", "volcano", "volleyball", "wag", "wager", "watermark", "weakening", "welcome", "whale", "whim", "wig", "workings", "worksheet", "wrongdoing", "yen", "yoga", "zest", "abolition", "absolute", "accountant", "ado", "adolescent", "advent", "adversary", "advisor", "advocacy", "affect", "affidavit", "aged", "airflow", "amplifier", "analogue", "analyzer", "anarchist", "anonymity", "anterior", "appalling", "archives", "arrogance", "artifact", "artisan", "asset", "assigning", "astronomy", "atheist", "athleticism", "atm", "austerity", "autopsy", "awakening", "axle", "azimuth", "backdrop", "bandwidth", "bargaining", "battleground", "bedside", "bedtime", "behind", "belle", "berg", "beta", "bile", "biologist", "bloc", "boast", "bog", "bolster", "boon", "booty", "booze", "borrower", "bounds", "bourbon", "bourgeoisie", "breaking", "briefing", "bringing", "broker", "businessmen", "buyer", "candidacy", "candy", "carbonate", "cardboard", "cards", "carry", "cautious", "census", "champ", "charisma", "clan", "clang", "classics", "clean", "cleansing", "cleric", "clientele", "clique", "clot", "coaching", "cocaine", "collective", "colonial", "columnist", "combo", "comet", "common", "commonplace", "communicating", "compiling", "confines", "congratulations", "coordinator", "coping", "courier", "craftsmanship", "creator", "crimson", "crisp", "culprit", "dairy", "damn", "days", "daytime", "deceased", "decor", "defining", "delegate", "democrat", "descendant", "descendants", "desperate", "detecting", "deterrent", "diabetes", "directive", "disciple", "disclosure", "discredit", "disgust", "dissolve", "doomed", "dread", "drummer", "durability", "dying", "dynamics", "dynasty", "earnest", "ell", "embargo", "embracing", "employ", "enclave", "encyclopedia", "endpoint", "epoxy", "equal", "espionage", "essential", "ethanol", "etiquette", "exercising", "export", "exporter", "extern", "faker", "fanatic", "fast", "faucet", "fertilizer", "fiberglass", "fifteen", "figuring", "filming", "firepower", "flats", "flea", "flowing", "footnote", "forearm", "forecast", "forecasting", "found", "fourteen", "franc", "freezing", "furnace", "gardening", "gasoline", "gateway", "genie", "give", "given", "glacier", "glue", "greenhouse", "greens", "guessing", "gunshot", "gusto", "halftime", "haystack", "healer", "healing", "heaven", "heed", "hello", "hepatitis", "here", "hex", "hoe", "hometown", "homicide", "homosexual", "hospitality", "humidity", "ilk", "impossible", "impunity", "indexing", "inequality", "inevitable", "influx", "initial", "insanity", "inspection", "institute", "instructions", "integral", "integrating", "intercept", "interceptor", "interim", "intermediary", "interpreting", "invalid", "inventor", "investigating", "issuance", "java", "kindergarten", "knocking", "laundering", "leakage", "leaving", "ledge", "legacy", "lending", "libertine", "librarian", "links", "litigation", "livelihood", "logger", "logging", "logistics", "longitude", "lost", "magistrate", "marching", "marsh", "marvel", "mascara", "massage", "math", "maxim", "meddling", "melting", "metro", "microscopy", "mike", "milieu", "military", "misdemeanor", "misuse", "moderate", "monastery", "moss", "motel", "necklace", "nicotine", "niece", "nighttime", "nobody", "notable", "nowhere", "occasions", "offender", "offensive", "operations", "optimum", "ornament", "oscillator", "outbreak", "outlaw", "oven", "pact", "pale", "pantry", "paperback", "paperwork", "peninsula", "pew", "pharmacist", "photon", "pizza", "plunder", "pneumonia", "practitioner", "preamble", "precinct", "prefix", "premiere", "premise", "premises", "prerequisite", "preseason", "prince", "proceeding", "profitability", "proletariat", "prostitute", "proton", "provisions", "publishing", "pulling", "pun", "pursued", "pushing", "query", "quilt", "racing", "racist", "rainfall", "rapport", "rectangle", "recurrence", "redevelopment", "reelection", "referendum", "refuse", "registry", "reimbursement", "remorse", "repeal", "replacing", "reporting", "republican", "retail", "retina", "retreated", "retrospect", "retrospective", "revel", "righteousness", "rival", "rogue", "rubble", "rundown", "salad", "sanity", "satin", "sauce", "scalp", "scarcity", "scoreboard", "scouting", "screenplay", "sealing", "sentinel", "sept", "serge", "shack", "shard", "shed", "shim", "shining", "shoes", "shortcut", "showroom", "shrine", "sick", "sieve", "signaling", "silicone", "sis", "slain", "slogan", "smiling", "snack", "snapshot", "social", "socialist", "sodium", "sore", "spirits", "spokesman", "sprawling", "stair", "stealth", "strategist", "stray", "stroll", "stupid", "subsidy", "suck", "suitability", "sulfur", "supermarket", "supporting", "surf", "sushi", "sweeping", "swimming", "switching", "tabletop", "talking", "talks", "tennis", "terrorist", "thermostat", "thick", "thirteen", "thriller", "thumbnail", "thwart", "tightening", "tint", "tow", "toxin", "transformer", "transistor", "transmitting", "trapping", "traveller", "trembling", "tribunal", "tripod", "trumpet", "tutor", "tutorial", "twelve", "twentieth", "twig", "unconscious", "undergraduate", "underside", "underwear", "unfolding", "unfortunate", "uprising", "urine", "utmost", "vaccine", "vandal", "vandalism", "vending", "verdict", "versatility", "viewers", "vista", "visualization", "vocalist", "vomiting", "waitress", "waterfront", "ways", "wearer", "weeds", "weekday", "weighting", "wet", "wheelchair", "whit", "willing", "winning", "wishing", "womb", "wording", "worse", "wounded", "wreckage", "wrestler", "yacht", "yelling", "zenith", "zoning", "defence", "jack", "dip", "centre", "colour", "jumper", "mould", "node", "peso", "puff", "bob", "dressing", "float", "gallery", "header", "judgement", "organisation", "pinch", "programme", "relaxation", "rocker", "teaser", "torpedo", "turnout", "variance", "accession", "accommodation", "animation", "booster", "connexion", "cutter", "extinction", "fin", "gall", "humour", "jump", "lime", "mole", "monitor", "offset", "precipitation", "shake", "slack", "smack", "tack", "tender", "upgrade", "alliance", "alto", "backup", "cheat", "chop", "cock", "covering", "devastation", "diagonal", "dig", "endorsement", "fabrication", "favour", "filler", "grid", "hardness", "heavyweight", "hunt", "immersion", "ling", "lodge", "mil", "mushroom", "nap", "nip", "olive", "pallet", "parity", "pip", "plague", "poke", "positivity", "recall", "recess", "scattering", "scooter", "screw", "sling", "snatch", "spin", "spindle", "spoiler", "stalk", "striker", "stud", "tab", "tier", "tilt", "turnaround", "undercut", "van", "whistle", "accord", "acrylic", "alum", "audio", "balk", "behaviour", "bitch", "blackjack", "blank", "bore", "bracket", "bust", "butcher", "camouflage", "carrot", "caste", "casting", "casualty", "chalk", "cherry", "cob", "compression", "console", "convergence", "crank", "creep", "crossover", "cue", "deletion", "den", "depiction", "deposition", "discord", "divider", "dome", "drill", "dummy", "dump", "duo", "emperor", "estimation", "ether", "evasion", "fibre", "filament", "fitting", "fixation", "fleece", "flop", "freeze", "fret", "gin", "ginger", "gloss", "grasp", "grey", "grind", "grinder", "hob", "inclusion", "inflammation", "infusion", "insert", "jag", "jig", "kite", "kitty", "leaning", "lining", "linkage", "lookout", "mixer", "moderator", "module", "mug", "mush", "negativity", "paddle", "passer", "patriarch", "pawn", "payoff", "peach", "peanut", "pepper", "permutation", "perpendicular", "pest", "pledge", "pod", "pointer", "poop", "probe", "quad", "quadrant", "racer", "refuge", "regeneration", "regression", "rhetoric", "rinse", "rip", "rue", "runway", "rust", "savory", "scanner", "screening", "server", "sharing", "skeleton", "slam", "slash", "slider", "smear", "snag", "soy", "spill", "spit", "staging", "sticker", "stigma", "stripper", "suppression", "surgery", "sweet", "taper", "tonic", "topology", "tracer", "trailer", "trash", "traverse", "tribe", "tuna", "universal", "walker", "warp", "wireless", "accumulator", "acknowledgment", "activation", "addiction", "advancement", "agora", "airing", "alert", "amnesty", "anomaly", "approaching", "armour", "arsenal", "ascent", "atlas", "auditor", "augmentation", "aura", "barbecue", "bending", "bitter", "blister", "bondage", "bonding", "bounty", "bowling", "breaker", "browse", "bump", "canal", "canopy", "caption", "caramel", "cascade", "casing", "caster", "catapult", "cedar", "cereal", "char", "chassis", "chat", "checker", "cinnamon", "cleanup", "climb", "clinic", "clipping", "clone", "coaster", "cod", "cohort", "coloring", "commencement", "commons", "conditions", "constraint", "containment", "convolution", "cornerstone", "corpus", "cot", "crawler", "crud", "cruiser", "cub", "curvature", "cutoff", "dado", "dart", "deception", "deep", "dehydration", "deprivation", "dialog", "dictator", "digestion", "digit", "diner", "discard", "disrespect", "diver", "documentation", "dram", "drip", "drove", "elk", "emulation", "enquiry", "envoy", "erection", "exile", "exponent", "express", "extortion", "extra", "extraction", "extractor", "familiar", "favourite", "federation", "fell", "fertility", "fetish", "finder", "flavour", "folding", "footer", "forfeiture", "fracture", "frontal", "fruition", "fundament", "glide", "gob", "goodwill", "gore", "gorge", "graft", "gravy", "guideline", "handler", "hang", "hanging", "hatch", "hemp", "hiatus", "hog", "hose", "hotspot", "hull", "hybrid", "icing", "icon", "ignition", "initiate", "interpolation", "iris", "itch", "iteration", "itinerary", "jazz", "jog", "jungle", "keep", "kernel", "kindness", "lament", "lash", "latency", "lattice", "lettuce", "leveling", "leverage", "licence", "lick", "lighter", "liquidity", "locus", "low", "lug", "malt", "maternity", "metre", "metric", "midterm", "minim", "mix", "modeling", "modulus", "mum", "must", "mustard", "mutation", "nan", "narration", "natural", "nick", "northwest", "nutrition", "onion", "opacity", "openness", "option", "oracle", "overlap", "oversight", "pall", "pant", "para", "parole", "partisan", "passport", "pastoral", "paving", "perimeter", "pint", "piping", "pivot", "playbook", "plea", "plum", "plurality", "polyester", "posting", "powerhouse", "precondition", "precursor", "predictor", "presenter", "preventative", "preventive", "primitive", "printer", "probation", "procession", "propensity", "protocol", "pudding", "punctuation", "punt", "purge", "quarry", "queue", "rake", "rape", "rarity", "raspberry", "real", "rebound", "reciprocal", "redhead", "referral", "registrar", "restitution", "resultant", "retrieval", "reverence", "rolling", "roulette", "router", "rubbing", "rupture", "sac", "salute", "salvage", "sanctuary", "sap", "saw", "scaling", "scissors", "scorer", "searcher", "segregation", "semi", "seventh", "shrimp", "shuttle", "sideline", "singleton", "sinus", "sire", "sixth", "slur", "smoker", "sneak", "socket", "sorting", "sour", "spa", "spar", "spare", "spat", "spinner", "splitter", "spoil", "spreading", "spying", "squash", "stab", "steering", "stepper", "stint", "stir", "stocks", "straight", "subscriber", "summit", "summons", "sunrise", "sunset", "synchronization", "takeaway", "tart", "tasting", "tattoo", "taxation", "taxonomy", "telling", "ticker", "till", "toggle", "tough", "tout", "tram", "translator", "transmitter", "transparency", "transplant", "transporter", "trillion", "triplet", "trump", "upper", "vamp", "vanilla", "vigil", "villa", "volatility", "voucher", "washer", "wear", "widening", "wilderness", "wrench", "zip", "aba", "abbreviation", "abduction", "accessibility", "acknowledgement", "adapter", "addict", "affiliate", "affluent", "aftermath", "agar", "ageing", "aging", "airline", "airspace", "alloy", "almond", "alphabet", "altar", "amazon", "ammonia", "ancient", "animator", "anime", "annotation", "annual", "anthem", "antique", "appliance", "arbitration", "arcade", "aside", "assassination", "asshole", "aster", "asylum", "attending", "attenuation", "attractiveness", "attribution", "auction", "audition", "authentication", "automat", "automatic", "avalanche", "avatar", "backlash", "bail", "baker", "baking", "balcony", "bamboo", "banking", "bard", "basics", "basil", "bast", "beet", "benchmark", "bey", "bib", "bike", "binary", "binge", "biomass", "bladder", "blitz", "blockbuster", "blocker", "blond", "blueprint", "blush", "boa", "boards", "boil", "bola", "boob", "boring", "bother", "bourgeois", "boxing", "bracelet", "bran", "brave", "brawl", "brit", "broadcaster", "broccoli", "broth", "browser", "browsing", "bullpen", "bumper", "bunny", "bur", "butterfly", "bye", "calculator", "canine", "cannabis", "caregiver", "carousel", "carp", "cashier", "catalyst", "caul", "cauliflower", "celery", "censor", "centerpiece", "chancellor", "changer", "chess", "chew", "chi", "chili", "choke", "choking", "circumcision", "citizenship", "clarification", "cleanliness", "clear", "closer", "clutter", "cocktail", "cocoa", "coercion", "cog", "coherence", "coke", "cole", "colours", "combining", "comma", "compatibility", "compilation", "compiler", "computing", "concurrency", "condominium", "conducting", "consort", "cool", "cope", "corrections", "corrosion", "cos", "costa", "courthouse", "covenant", "covert", "crane", "crap", "crater", "critique", "cryptography", "cucumber", "cunning", "cunt", "curl", "daemon", "dag", "darn", "dashboard", "decimal", "decoder", "deductible", "defamation", "denim", "deportation", "descriptor", "desktop", "despite", "detention", "devise", "dick", "digest", "digs", "dilation", "ding", "disclaimer", "disco", "dispatcher", "divide", "divisor", "dolphin", "domicile", "dominant", "don", "doubles", "doubling", "douche", "downhill", "drawers", "dreaming", "drilling", "dripping", "driving", "dude", "duplex", "duplicate", "easing", "eater", "ecology", "eight", "eighth", "elastic", "eleven", "embroidery", "embryo", "endeavour", "endemic", "entail", "entering", "entropy", "enumeration", "eviction", "examiner", "exhaust", "expiry", "facial", "fade", "failing", "falls", "falsehood", "famine", "fauna", "feminism", "fen", "ferry", "fils", "filtration", "final", "find", "fir", "flagship", "flirt", "flora", "flotation", "fodder", "folder", "font", "footwear", "ford", "forefront", "forge", "forgiveness", "formal", "format", "forum", "forward", "fossil", "frail", "fundamental", "funding", "fundraiser", "funk", "gamble", "gar", "garlic", "gather", "geek", "gel", "generic", "genotype", "gent", "getaway", "gist", "glossy", "goalie", "goalkeeper", "goof", "governance", "grab", "grad", "grand", "graphics", "grazing", "grit", "grooming", "gross", "grounding", "gyro", "hamburger", "harassment", "harbour", "harmonic", "hash", "hassle", "heavy", "helmet", "herpes", "highlight", "hind", "hire", "hockey", "homeless", "homo", "hostel", "hum", "humanitarian", "hustle", "hygiene", "hypo", "iceberg", "immortal", "imperative", "imperial", "impost", "incidental", "inconsistency", "increment", "indent", "independent", "indie", "inferior", "informing", "infrastructure", "infringement", "ingress", "injunction", "insecurity", "insertion", "interception", "intro", "iota", "ire", "irregular", "jackpot", "japan", "jean", "jersey", "jihad", "jitter", "join", "joystick", "jumping", "keeper", "kicking", "kin", "kino", "knitting", "knockout", "lace", "lambda", "lame", "latch", "latex", "launch", "lavender", "lay", "leading", "leer", "leopard", "levy", "libertarian", "lien", "like", "listing", "loader", "lob", "lobster", "locating", "loin", "lottery", "lounge", "lowering", "mailing", "main", "maize", "makeover", "mall", "mandatory", "mango", "mansion", "mantra", "mapping", "marijuana", "markup", "mash", "mastering", "matte", "mediation", "medic", "meltdown", "mend", "metabolism", "metallic", "methodology", "metropolitan", "mime", "minimalist", "misconduct", "mitt", "modelling", "mogul", "mounting", "mourning", "municipality", "muster", "mute", "nag", "naming", "nanny", "nasal", "nationalist", "neb", "neighbour", "nerd", "nexus", "nib", "nightlife", "ninja", "nipple", "nit", "nog", "none", "nous", "novice", "nurture", "nylon", "oasis", "obsession", "occult", "omega", "ontology", "operative", "optics", "outage", "outlier", "overhaul", "overlay", "override", "overturn", "pairing", "panda", "panorama", "parsley", "partial", "pasta", "pastry", "pat", "payload", "pedal", "pee", "pellet", "pendant", "peri", "perseverance", "persuasion", "phoenix", "pic", "picker", "picking", "piles", "pineapple", "pipeline", "piracy", "piss", "pix", "placebo", "placeholder", "plagiarism", "plaint", "plaza", "plus", "ply", "poisoning", "poker", "pomp", "popcorn", "positive", "postage", "posterior", "predator", "predicate", "prelim", "preliminary", "premier", "preview", "prism", "prod", "prognosis", "progressive", "projector", "prompt", "prompting", "pronunciation", "propulsion", "protester", "provider", "provincial", "proxy", "pruning", "pumpkin", "puss", "puzzle", "pyramid", "quadratic", "qualifier", "qualifying", "quantum", "quarantine", "quint", "quote", "quotient", "racism", "rad", "ram", "randomness", "ranger", "rant", "rapper", "rash", "rave", "reaching", "reactor", "readability", "rebate", "recap", "receptor", "recoil", "reconciliation", "recruiter", "reducer", "refill", "reflexivity", "reflux", "regress", "regularization", "relocation", "reluctance", "remover", "rental", "rep", "repertoire", "replay", "residency", "residual", "respondent", "retrofit", "riding", "rising", "roast", "robin", "rollback", "roofing", "rotary", "rout", "rover", "royal", "rub", "rum", "saber", "sabot", "sandbox", "scanning", "scape", "scare", "scatter", "schema", "scroll", "scrub", "seasoning", "seating", "secondary", "seeing", "seeking", "segmentation", "seizing", "selector", "semantics", "semester", "semiconductor", "seminar", "sender", "separate", "sequel", "serial", "serving", "setter", "shampoo", "sharp", "shedding", "shoot", "shorts", "shrinking", "shuffle", "sidebar", "signer", "simple", "singles", "sitcom", "skate", "skim", "skip", "skyline", "skyrocket", "slander", "slang", "slap", "slicing", "slut", "smith", "soak", "soda", "softball", "sol", "solitary", "som", "soma", "sop", "sorter", "sortie", "sounding", "spaghetti", "specific", "spender", "spinach", "spirituality", "splice", "spline", "spotting", "sprinkle", "squid", "squirt", "stacks", "stag", "stalking", "standoff", "starch", "static", "steal", "steer", "stew", "stopping", "stout", "strengthening", "striking", "stuffing", "stumble", "sty", "sub", "subsidiary", "subtitle", "subtraction", "suede", "supplementation", "surrogate", "swagger", "swath", "swift", "swinger", "tablespoon", "taboo", "taco", "take", "tandem", "taxis", "teal", "teaspoon", "technical", "tensor", "territorial", "tester", "threesome", "thrift", "ticking", "toaster", "tom", "tor", "tot", "touching", "toxicity", "traction", "trainer", "transcript", "transient", "transplantation", "trauma", "travail", "traversal", "treat", "trek", "trespass", "trophy", "trout", "tuner", "turquoise", "turret", "turtle", "ultrasound", "underground", "unveiling", "upbeat", "upbringing", "upholstery", "uplift", "upright", "usher", "venom", "venue", "verso", "vertical", "vibrator", "viewing", "vim", "visionary", "vocal", "void", "voluntary", "vortex", "ware", "warming", "wasting", "watchdog", "watering", "waterproof", "wearing", "weld", "welt", "whisk", "widget", "wild", "wilt", "wiring", "won", "worrying", "worsening", "wrapping", "yak", "yarn", "yeast", "yielding", "zoom", "abdominal", "abort", "above", "abrasive", "absentee", "absurd", "academia", "accelerometer", "accidental", "acclaim", "accordion", "accountability", "accused", "acne", "acoustic", "acquiring", "acronym", "activating", "activist", "acupuncture", "acute", "adamant", "adaptor", "ade", "adept", "adjacency", "adrenal", "adrenaline", "adultery", "advert", "advertiser", "adviser", "advisory", "aerospace", "aesthetic", "aesthetics", "affine", "affirmative", "aggregator", "agility", "agon", "agua", "ail", "alb", "alcoholic", "ale", "algebra", "algorithm", "alias", "aliment", "allele", "allergy", "allies", "allocator", "allure", "altering", "alternate", "altogether", "aluminium", "ambit", "amenities", "amigo", "amino", "amour", "ana", "analog", "android", "anesthesia", "ani", "annex", "annon", "annoying", "annum", "anonym", "ante", "anthology", "anti", "antibiotic", "antic", "antioxidant", "anus", "apache", "apar", "apartheid", "apocalypse", "apoptosis", "apparel", "appearing", "appellant", "appro", "approving", "aquarium", "aquatic", "arb", "archetype", "archive", "are", "argent", "arguing", "aria", "arity", "ark", "arranging", "arson", "artwork", "asbestos", "ascending", "asking", "assembler", "assembling", "assets", "asteroid", "asthma", "astrology", "astronaut", "attendee", "audible", "authoritarian", "autism", "autobiography", "autofocus", "azure", "babel", "backpack", "bakery", "balancing", "bam", "bankrupt", "banning", "baptism", "barber", "barrels", "barren", "barring", "bars", "basic", "baud", "beads", "beats", "beaut", "beck", "beep", "begging", "beige", "believing", "belonging", "belongings", "beloved", "ben", "bends", "beneficiation", "berk", "berlin", "bible", "bigot", "bigotry", "bikini", "bilingual", "billboard", "billing", "billionaire", "bind", "bingo", "biodiversity", "biome", "bisexual", "bitmap", "biz", "blacklist", "blackmail", "blah", "blanc", "blazing", "bleeding", "blender", "blink", "blinking", "bliss", "blocking", "blog", "blogger", "blouse", "blowjob", "boasting", "bod", "bold", "bombard", "bones", "boo", "booklet", "bookmark", "bookstore", "bootstrap", "borderline", "bot", "botanical", "boutique", "bowel", "bowls", "boycott", "boyfriend", "bpm", "bra", "braces", "brag", "brainstorm", "branching", "branding", "brazil", "breadcrumb", "breakout", "brethren", "breve", "brew", "brewery", "brewing", "bribery", "bridal", "brill", "brittle", "broad", "brochure", "brunch", "brunette", "budding", "bullshit", "bullying", "bun", "buoy", "burg", "burger", "buy", "byte", "cad", "caffeine", "callback", "calling", "calming", "calorie", "cam", "camel", "cameo", "campaigning", "campground", "cancel", "cannabin", "canoe", "carbohydrate", "carcinoma", "caret", "caring", "carte", "cartel", "cassette", "catering", "caucus", "causa", "causing", "cease", "cellphone", "central", "centroid", "ceramic", "ceramics", "cere", "ceremonial", "cert", "cessation", "chains", "challenger", "channels", "chant", "chanting", "chased", "cheating", "checkpoint", "checksum", "chef", "chemotherapy", "cheque", "chewing", "chic", "childbirth", "childcare", "chilling", "chilly", "chips", "choc", "chooser", "christ", "chromosome", "churn", "cider", "cigaret", "circular", "cite", "clamp", "claro", "classical", "classified", "cleaners", "climbing", "cling", "clipboard", "clit", "clocks", "cloning", "clustering", "coastline", "coax", "cocci", "coco", "coder", "coding", "cognition", "col", "cola", "collagen", "collateral", "collect", "collecting", "collider", "colonization", "colored", "come", "comic", "communications", "communicator", "commute", "comp", "comparative", "compare", "comparing", "competency", "competitiveness", "complementary", "compliments", "comprehensive", "compressor", "condo", "condom", "conduit", "connectivity", "connector", "conserve", "consortium", "constituency", "constitutional", "construct", "constructor", "consul", "consulate", "consultancy", "contender", "contents", "contracting", "contradictory", "converse", "converter", "conveying", "cookbook", "cooker", "cooper", "copying", "copyright", "cords", "cornerback", "coronary", "corp", "corrective", "correlate", "cortisol", "cosine", "cosmetic", "costing", "costs", "cosy", "cougar", "cough", "councillor", "counselling", "countdown", "counterfeit", "coupe", "coursework", "courtroom", "covariance", "cozy", "crackdown", "cran", "craving", "craw", "crawling", "crazy", "cred", "credential", "credentials", "credibility", "creditor", "credits", "creeping", "crochet", "crore", "crossword", "crude", "cruise", "crus", "crushing", "crying", "crypt", "cuckold", "cuisine", "cul", "cum", "cupid", "curator", "curing", "curry", "cursor", "customs", "cyan", "cycling", "dah", "daily", "dak", "dal", "damages", "damp", "dangling", "dare", "das", "database", "dating", "daycare", "dealership", "deb", "debit", "debtor", "debugger", "dec", "deciding", "deco", "decoding", "decryption", "deeds", "defeated", "defensive", "dell", "dementia", "demise", "demo", "demographic", "denominator", "dental", "departed", "depicting", "deployment", "depressive", "derby", "deriving", "designing", "detailing", "detox", "detriment", "developing", "devices", "diagnostics", "diesel", "dietary", "digestive", "digging", "dildo", "dinero", "dining", "dinosaur", "dint", "dioxide", "diploma", "disappearing", "disconnect", "discriminator", "disillusion", "disparity", "disposable", "disproportion", "dissertation", "dit", "divine", "doc", "docker", "docking", "doe", "dol", "dolor", "domestic", "dong", "donna", "doorstep", "dopamine", "dorm", "dossier", "downgrade", "downside", "downtime", "downturn", "drawback", "drib", "drifting", "dry", "dryer", "dub", "dug", "dumping", "dumps", "dunk", "dye", "dynamic", "dysfunction", "eager", "eats", "eclectic", "ecosystem", "edible", "editing", "effects", "egret", "eighteen", "eighty", "elderly", "eldest", "elect", "elective", "electorate", "electric", "elements", "elevated", "elf", "eligibility", "ellipse", "elves", "email", "ember", "emitter", "empathy", "emphasizing", "empowerment", "empty", "emulator", "enclosing", "encoding", "encore", "encryption", "enhancement", "enlightened", "entire", "entitlement", "enumerator", "epilepsy", "epsilon", "erg", "ern", "eros", "erotic", "erotica", "espresso", "estimator", "estrogen", "eta", "ethernet", "ethnic", "ethnicity", "euro", "evaluator", "evangel", "even", "everlasting", "exam", "excerpt", "exclusive", "executing", "exon", "explosive", "expo", "exponential", "exporting", "expose", "external", "extradition", "extremism", "extremist", "eyewitness", "factorial", "fading", "faint", "fallback", "fandom", "fantast", "fart", "fascist", "fasting", "fatty", "fax", "felony", "felt", "feminine", "feminist", "fern", "fetch", "fetus", "feud", "few", "fiance", "fib", "filename", "fille", "filmmaker", "finalist", "finances", "financier", "findings", "fine", "firebase", "firefighter", "firmware", "fizz", "flaming", "flex", "flies", "flirting", "floating", "flooding", "floppy", "fluor", "fluorescent", "flying", "followers", "foram", "fore", "foreclosure", "forestry", "forging", "formatting", "former", "forty", "foul", "frank", "frat", "fray", "free", "freeing", "freelance", "freelancer", "freezer", "freshwater", "fridge", "friendly", "fries", "frightening", "frosting", "fry", "frying", "fuck", "fucking", "fug", "full", "fuller", "functionality", "functioning", "fungus", "funny", "gab", "gad", "gala", "gam", "gaming", "garner", "gay", "gearbox", "gearing", "gen", "gene", "genetics", "genitals", "genocide", "genome", "gens", "genu", "geography", "get", "getting", "gib", "gilt", "git", "glad", "glamour", "glitch", "glob", "globalization", "glowing", "glucose", "glut", "gluten", "glyph", "goggles", "goo", "goodbye", "governing", "gradual", "graffiti", "grammar", "gran", "granddaughter", "grandson", "granularity", "graphic", "great", "groundbreaking", "guar", "guild", "guise", "guitarist", "gypsum", "hairstyle", "hamstring", "handbook", "handgun", "handset", "handshake", "hap", "hardwood", "hart", "harvesting", "hauling", "have", "headphone", "headset", "healthcare", "heaps", "hearts", "helicopter", "helping", "herbal", "heroic", "heroin", "heterosexual", "heuristic", "highlighting", "hiking", "hin", "hindsight", "histogram", "hitting", "hoax", "hod", "holy", "homage", "hombre", "homelessness", "homeowner", "homepage", "homework", "homosexuality", "hone", "honoring", "hooks", "hoops", "hopeful", "hops", "horizontal", "horsepower", "hostage", "hostile", "hoy", "hubby", "hug", "humanities", "humanoid", "humans", "hurdles", "hurl", "hurting", "hydration", "hype", "hyperlink", "hypertension", "hypothetical", "identifier", "idle", "ill", "imaginary", "immune", "impeachment", "impedance", "imperfect", "implant", "importer", "importing", "impress", "incarceration", "incest", "incoming", "incumbent", "indexer", "indicative", "inducing", "infertility", "infinite", "infinity", "infix", "inflater", "influenza", "info", "ingestion", "inhibitor", "initialization", "initiator", "injector", "innings", "innocent", "insider", "insisting", "insomnia", "installing", "instantiation", "insured", "insurer", "insurgency", "intensive", "intern", "internet", "internship", "interrupt", "interstate", "intestine", "intimate", "invariant", "inverse", "investing", "invite", "invoice", "irrational", "issuer", "issuing", "itching", "iterative", "jak", "jasmine", "jewellery", "jewelry", "jogging", "joining", "judging", "junto", "juvenile", "kali", "kappa", "karma", "kat", "kayak", "keen", "kern", "keypad", "khi", "kicker", "kidnapping", "kinase", "kinetics", "kneeling", "know", "knowing", "kob", "kor", "kos", "kosher", "lac", "lah", "lakh", "lam", "laminate", "landfill", "laptop", "large", "largo", "laser", "lateral", "latest", "latter", "lav", "lava", "lawmaker", "lawsuit", "lcm", "lean", "least", "lee", "leftist", "leftover", "leftovers", "legality", "legalization", "legs", "lei", "lender", "lesbian", "let", "letting", "leukemia", "lev", "leveraging", "ley", "liabilities", "libido", "licensee", "lied", "lieu", "lifespan", "lifestyle", "ligne", "limestone", "limited", "limiting", "limp", "lingerie", "lingering", "lipid", "listening", "lit", "literacy", "literal", "lithium", "litre", "llama", "loads", "lobbyist", "locator", "lockdown", "locking", "locksmith", "logo", "longer", "looping", "lovely", "lower", "lowercase", "lush", "lux", "lying", "lymph", "maar", "mac", "macro", "mafia", "mag", "magma", "magnesium", "mainstream", "makeshift", "malfunction", "manganese", "mange", "manifest", "manifesto", "mankind", "manslaughter", "manus", "mapper", "mar", "marc", "marine", "marketer", "marque", "married", "mart", "martin", "mascot", "masculine", "massacre", "masse", "masturbation", "matcher", "matchmaking", "matchup", "mater", "mates", "maths", "matt", "mattress", "max", "maxi", "may", "mayo", "meantime", "meanwhile", "measles", "median", "mediator", "medical", "meg", "meld", "melt", "mem", "meme", "memo", "mentor", "mere", "mesa", "messaging", "metadata", "meth", "methane", "methyl", "metic", "metrics", "midfield", "midpoint", "midway", "migraine", "migrant", "militant", "milling", "millionaire", "mimic", "mindfulness", "mindset", "mini", "minion", "minors", "minus", "minutes", "miser", "misinformation", "mismatch", "mnemonic", "mobile", "mock", "mod", "modal", "modem", "mods", "mojo", "mol", "moll", "molt", "mom", "monarchy", "mongo", "mongoose", "mono", "montage", "monthly", "moo", "moot", "mop", "mosque", "mot", "mote", "motivating", "motorcycle", "movable", "mower", "msec", "multimedia", "multiple", "multiplier", "multiprocessing", "munch", "mural", "muse", "muss", "nada", "names", "narc", "narrator", "narrow", "nave", "necessary", "neckline", "needy", "neigh", "neoliberal", "neon", "ness", "neuron", "neuroscience", "neutral", "neutron", "newbie", "newborn", "nihil", "nil", "nim", "nineteenth", "ninety", "nob", "noble", "nominal", "nominee", "nonce", "nonprofit", "normal", "normalization", "nova", "nowadays", "nudity", "null", "numbers", "numeral", "numerator", "nutshell", "obesity", "obsessive", "ode", "okay", "old", "operand", "optic", "optimization", "oral", "orang", "ordinal", "organic", "organs", "orgasm", "orient", "out", "outdoors", "outpatient", "over", "overlapping", "overlook", "overrun", "overview", "overweight", "oxide", "padding", "padre", "pager", "pagination", "pal", "palate", "palindrome", "pandemic", "pants", "paralysis", "paranoia", "paranoid", "paraph", "parfait", "parser", "pas", "passive", "password", "patio", "pave", "payable", "paycheck", "payer", "pct", "peanuts", "pedestrian", "peek", "peel", "pel", "penchant", "penis", "peoples", "pep", "peptide", "percentile", "percept", "perennial", "perfect", "performing", "peripheral", "perk", "perm", "permanent", "perpetrator", "personal", "pes", "pesticide", "peter", "petite", "petrol", "petroleum", "petty", "pharmaceutical", "phenotype", "phi", "phon", "phot", "photographer", "physic", "ping", "piston", "pixel", "placer", "plage", "plaintiff", "plat", "plateau", "playlist", "playoff", "pleading", "pleasing", "plethora", "plummet", "plural", "plush", "plywood", "podium", "poi", "poking", "pol", "polishing", "polo", "polygon", "polymer", "pom", "pong", "poor", "popover", "populist", "porcelain", "porn", "porno", "pornography", "porta", "portable", "portraying", "posing", "posit", "positioning", "postcode", "postfix", "potion", "pragmatic", "prat", "precis", "preempt", "prefab", "prefect", "pregnancy", "prep", "preschool", "preserves", "pretend", "pretending", "priesthood", "primo", "princess", "prior", "probable", "prof", "professionalism", "profiling", "programma", "programmer", "prom", "propane", "proportional", "proprietary", "props", "prostate", "protector", "prow", "prune", "pry", "pseud", "pseudo", "psychic", "psycho", "psychosis", "psychotic", "pub", "puberty", "puck", "pud", "pueblo", "pul", "purchaser", "purchasing", "pus", "put", "putt", "putting", "quarterly", "quat", "quaternion", "queer", "quick", "radial", "radix", "rails", "raj", "rampage", "rand", "ranking", "rapid", "raster", "rates", "rational", "raw", "read", "recipe", "reconnaissance", "recount", "recursion", "recycling", "redistribution", "ref", "refinery", "refining", "regimen", "regrets", "regulating", "reject", "religious", "remake", "rematch", "remembering", "remote", "remove", "render", "renown", "renting", "reorder", "repeating", "replica", "requester", "requisite", "resale", "reset", "resh", "resid", "resin", "resolving", "responder", "restroom", "resurgence", "resurrection", "retard", "retarded", "rethink", "retro", "rev", "revealing", "revers", "reversible", "revise", "revoke", "revolutionary", "rewrite", "rewriting", "rho", "rich", "riches", "riff", "rings", "rivalry", "roads", "robot", "robotics", "roc", "roman", "roommate", "roots", "rouge", "rough", "rounding", "rugby", "ruining", "rune", "rustic", "ruth", "safari", "sag", "salah", "sales", "salsa", "sands", "sang", "sass", "sauna", "save", "savvy", "sax", "say", "saying", "scalability", "scalar", "scaler", "scam", "scheduler", "scheduling", "schematic", "schizophrenia", "sclerosis", "scoff", "scoring", "scour", "scraper", "scraps", "scratching", "scrim", "scripture", "seafood", "seaside", "seasonal", "seats", "secondo", "sectarian", "sectional", "secular", "see", "seek", "segue", "seine", "selenium", "sell", "seller", "semaphore", "semen", "sen", "sens", "sensitive", "sent", "separator", "serialization", "serif", "serotonin", "serve"], "source": "LooseQualia3 data/words.json (WordNet nouns), words only"}
+
