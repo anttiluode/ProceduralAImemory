@@ -1,34 +1,81 @@
-1. The register (late answer state -> a word's state in a slot at block 8)
-   a held-out word survives the trip: 1.00   (its true state written in the slot: 1.00; as text: 1.00)
+1. The register (late answer state -> a word's state in a slot at block 8). Test nouns never used in fitting.
+   ridge, fitted on copying only:   copy 1.00  (true state in slot 1.00, text 1.00)
+     behaves like the word (same next token as text) under   register: copy:1.00 next:0.50 opposite:0.52
+                                                          oracle slot: copy:1.00 next:0.55 opposite:0.62
+   trained for use (436 episodes, kept step 0):  copy 1.00
+     behaves like the word under   register: copy:1.00 next:0.53 opposite:0.52
 
+=== register: ridge ===
 2. Compositions (final answer right)
    composition          text   register  oracle-register  one pass (prompting)
-   opposite twice       0.78   0.65      0.82             1.00
-   young of female      0.80   0.30      0.70             0.60
-   past of opposite     0.90   0.05      0.75             0.60
-   opposite of past     0.70   0.40      0.60             0.65
-   kind of capital      0.91   1.00      0.94             1.00
+   opposite twice       0.80   0.15      0.68             1.00
+   young of female      0.60   0.60      0.40             0.80
+   past of opposite     0.85   0.05      0.80             0.70
+   opposite of past     0.70   0.05      0.65             0.60
+   kind of capital      0.89   0.83      0.94             1.00
    with compiled patches (bare frames, no examples):
    opposite twice       0.45   0.00      0.38
    young of female      0.50   0.00      0.10
    past of opposite     0.40   0.00      0.45
    opposite of past     0.15   0.00      0.20
-   kind of capital      0.00   0.26      0.06
+   kind of capital      0.00   0.00      0.06
 
-3. next applied k times (263 tasks, all 8 sequences)
-   one pass (prompting)     k1:0.00 k2:0.00 k3:0.00 k4:0.00 k5:0.00 k6:0.00
-   iterated, text           k1:0.74 k2:0.65 k3:0.53 k4:0.48 k5:0.38 k6:0.38
-   iterated, register       k1:0.67 k2:0.02 k3:0.00 k4:0.00 k5:0.00 k6:0.00
+3. next applied k times, fit families (141 tasks)
+   one pass (prompting)           k1:0.83 k2:0.79 k3:0.62 k4:0.67 k5:0.61 k6:0.68
+   iterated, text                 k1:0.92 k2:0.75 k3:0.58 k4:0.62 k5:0.70 k6:0.59
+   iterated, register             k1:0.92 k2:0.00 k3:0.00 k4:0.00 k5:0.00 k6:0.00
+   iterated, oracle register      k1:0.75 k2:0.79 k3:0.67 k4:0.71 k5:0.65 k6:0.73
 
-4. How many steps from a to b
-   one pass (prompting)               k1:0.00 k2:0.00 k3:0.00 k4:0.00 k5:0.00 k6:0.00
-   loop until recognised (register)   k1:0.61 k2:0.04 k3:0.00 k4:0.00 k5:0.00 k6:0.00
-   the loop never stopped on 0.84 of tasks
+3. next applied k times, held-out families (122 tasks)
+   one pass (prompting)           k1:0.55 k2:0.23 k3:0.19 k4:0.25 k5:0.26 k6:0.17
+   iterated, text                 k1:0.59 k2:0.41 k3:0.19 k4:0.15 k5:0.16 k6:0.11
+   iterated, register             k1:0.55 k2:0.00 k3:0.00 k4:0.00 k5:0.00 k6:0.00
+   iterated, oracle register      k1:0.45 k2:0.45 k3:0.19 k4:0.20 k5:0.11 k6:0.17
 
-5. Compiled next ('plunk', block 17, no examples in the frame); unseen-text KL 2.2e-02, top token unchanged 0.924
-   [fit families] no patch, text             k1:0.00 k2:0.00 k3:0.00 k4:0.00 k5:0.00 k6:0.00
-   [fit families] patch, iterated, text      k1:0.58 k2:0.50 k3:0.42 k4:0.42 k5:0.43 k6:0.36
-   [fit families] patch, iterated, register  k1:0.58 k2:0.00 k3:0.00 k4:0.00 k5:0.00 k6:0.00
-   [test families] no patch, text             k1:0.00 k2:0.00 k3:0.00 k4:0.00 k5:0.00 k6:0.00
-   [test families] patch, iterated, text      k1:0.00 k2:0.00 k3:0.00 k4:0.00 k5:0.00 k6:0.00
-   [test families] patch, iterated, register  k1:0.00 k2:0.00 k3:0.00 k4:0.00 k5:0.00 k6:0.00
+4. How many steps from a to b (held-out sequences)
+   one pass (prompting)               k1:0.27 k2:0.64 k3:0.24 k4:0.10 k5:0.00 k6:0.11
+   loop, stop by reading              k1:0.59 k2:0.00 k3:0.00 k4:0.00 k5:0.00 k6:0.00
+   never stopped (read)               0.85
+   loop, stop by latent match         k1:0.09 k2:0.05 k3:0.00 k4:0.00 k5:0.00 k6:0.06
+   never stopped (latent)             0.73
+
+=== register: trained for use ===
+2. Compositions (final answer right)
+   composition          text   register  oracle-register  one pass (prompting)
+   opposite twice       0.78   0.17      0.75             1.00
+   young of female      0.70   0.60      0.50             0.70
+   past of opposite     0.85   0.05      0.80             0.65
+   opposite of past     0.75   0.00      0.65             0.65
+   kind of capital      0.91   0.77      0.94             1.00
+   with compiled patches (bare frames, no examples):
+   opposite twice       0.45   0.00      0.38
+   young of female      0.50   0.00      0.10
+   past of opposite     0.40   0.00      0.45
+   opposite of past     0.15   0.00      0.20
+   kind of capital      0.00   0.00      0.06
+
+3. next applied k times, fit families (141 tasks)
+   iterated, register             k1:0.75 k2:0.04 k3:0.00 k4:0.00 k5:0.00 k6:0.00
+   iterated, oracle register      k1:0.88 k2:0.75 k3:0.75 k4:0.71 k5:0.52 k6:0.55
+
+3. next applied k times, held-out families (122 tasks)
+   iterated, register             k1:0.68 k2:0.05 k3:0.00 k4:0.00 k5:0.00 k6:0.00
+   iterated, oracle register      k1:0.64 k2:0.32 k3:0.24 k4:0.35 k5:0.26 k6:0.11
+
+4. How many steps from a to b (held-out sequences)
+   loop, stop by reading              k1:0.50 k2:0.00 k3:0.00 k4:0.00 k5:0.00 k6:0.00
+   never stopped (read)               0.85
+   loop, stop by latent match         k1:0.09 k2:0.05 k3:0.05 k4:0.00 k5:0.00 k6:0.11
+   never stopped (latent)             0.78
+
+5. Compiled next ('plunk', block 17, no examples in the frame); unseen-text KL 1.2e-02, top token unchanged 0.956
+   [fit families] no patch, text                           k1:0.00 k2:0.00 k3:0.00 k4:0.00 k5:0.00 k6:0.00
+   [fit families] patch, iterated, text                    k1:0.88 k2:0.83 k3:0.67 k4:0.62 k5:0.61 k6:0.55
+   [fit families] patch, iterated, oracle register         k1:0.88 k2:0.54 k3:0.25 k4:0.17 k5:0.13 k6:0.09
+   [fit families] patch, iterated, register (ridge)        k1:0.88 k2:0.00 k3:0.00 k4:0.00 k5:0.00 k6:0.00
+   [fit families] patch, iterated, register (trained for use) k1:0.88 k2:0.00 k3:0.00 k4:0.00 k5:0.00 k6:0.00
+   [test families] no patch, text                           k1:0.00 k2:0.00 k3:0.00 k4:0.00 k5:0.00 k6:0.00
+   [test families] patch, iterated, text                    k1:0.00 k2:0.00 k3:0.00 k4:0.00 k5:0.00 k6:0.00
+   [test families] patch, iterated, oracle register         k1:0.00 k2:0.00 k3:0.00 k4:0.00 k5:0.00 k6:0.00
+   [test families] patch, iterated, register (ridge)        k1:0.00 k2:0.00 k3:0.00 k4:0.00 k5:0.00 k6:0.00
+   [test families] patch, iterated, register (trained for use) k1:0.00 k2:0.00 k3:0.00 k4:0.00 k5:0.00 k6:0.00

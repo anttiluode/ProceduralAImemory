@@ -1,190 +1,491 @@
 {
  "register": {
   "source_block": 20,
-  "ridge": 0.01,
-  "trained_on": 2823,
-  "validation_words": 375,
+  "ridge": 0.1,
+  "trained_on": 2250,
+  "test_words": 375,
   "copy_through_register": 1.0,
   "copy_through_oracle_slot": 1.0,
   "copy_as_text": 1.0,
   "table": {
-   "20/0.001": 0.9946666666666667,
-   "20/0.01": 1.0,
+   "20/0.001": 0.992,
+   "20/0.01": 0.9973333333333333,
    "20/0.1": 1.0,
-   "24/0.001": 0.9973333333333333,
-   "24/0.01": 1.0,
+   "24/0.001": 0.984,
+   "24/0.01": 0.9973333333333333,
    "24/0.1": 1.0,
-   "27/0.001": 0.9973333333333333,
+   "27/0.001": 0.9786666666666667,
    "27/0.01": 0.9973333333333333,
    "27/0.1": 1.0
-  }
- },
- "compositions": {
-  "opposite twice": {
-   "text": 0.775,
-   "register": 0.65,
-   "oracle register": 0.825,
-   "one pass (prompting the whole composition)": 1.0,
-   "examples": [
-    "big -> large",
-    "tall -> long",
-    "wide -> wide",
-    "thick -> thick"
-   ]
   },
-  "young of female": {
-   "text": 0.8,
-   "register": 0.3,
-   "oracle register": 0.7,
-   "one pass (prompting the whole composition)": 0.6,
-   "examples": [
-    "bull -> calf",
-    "rooster -> chick",
-    "stallion -> foal",
-    "ram -> lamb"
-   ]
-  },
-  "past of opposite": {
-   "text": 0.9,
-   "register": 0.05,
-   "oracle register": 0.75,
-   "one pass (prompting the whole composition)": 0.6,
-   "examples": [
-    "buy -> sold",
-    "give -> took",
-    "win -> lost",
-    "come -> went"
-   ]
-  },
-  "opposite of past": {
-   "text": 0.7,
-   "register": 0.4,
-   "oracle register": 0.6,
-   "one pass (prompting the whole composition)": 0.65,
-   "examples": [
-    "buy -> sold",
-    "give -> took",
-    "win -> lost",
-    "come -> went"
-   ]
-  },
-  "kind of capital": {
-   "text": 0.9148936170212766,
-   "register": 1.0,
-   "oracle register": 0.9361702127659575,
-   "one pass (prompting the whole composition)": 1.0,
-   "examples": [
-    "France -> city",
-    "Germany -> city",
-    "Italy -> city",
-    "Spain -> city"
-   ]
-  }
- },
- "compositions with patches": {
-  "opposite twice": {
-   "text": 0.45,
-   "register": 0.0,
-   "oracle register": 0.375,
-   "examples": [
-    "big -> large",
-    "tall -> zor",
-    "wide -> wide",
-    "thick -> thick"
-   ]
-  },
-  "young of female": {
-   "text": 0.5,
-   "register": 0.0,
-   "oracle register": 0.1,
-   "examples": [
-    "bull -> bull",
-    "rooster -> hen",
-    "stallion -> foal",
-    "ram -> ram"
-   ]
-  },
-  "past of opposite": {
-   "text": 0.4,
-   "register": 0.0,
-   "oracle register": 0.45,
-   "examples": [
-    "buy -> sold",
-    "give -> took",
-    "win -> lost",
-    "come -> went"
-   ]
-  },
-  "opposite of past": {
-   "text": 0.15,
-   "register": 0.0,
-   "oracle register": 0.2,
-   "examples": [
-    "buy -> sold",
-    "give -> not",
-    "win -> lost",
-    "come -> not"
-   ]
-  },
-  "kind of capital": {
-   "text": 0.0,
-   "register": 0.2553191489361702,
-   "oracle register": 0.06382978723404255,
-   "examples": [
-    "France -> item",
-    "Germany -> item",
-    "Italy -> name",
-    "Spain -> name"
-   ]
-  }
- },
- "sequences": {
-  "all families": {
-   "one pass (prompting)": {
-    "1": 0.0,
-    "2": 0.0,
-    "3": 0.0,
-    "4": 0.0,
-    "5": 0.0,
-    "6": 0.0
+  "equivalence": {
+   "copy": {
+    "register": 1.0,
+    "oracle_slot": 1.0
    },
-   "iterated, text": {
-    "1": 0.7391304347826086,
-    "2": 0.6521739130434783,
-    "3": 0.5333333333333333,
-    "4": 0.4772727272727273,
-    "5": 0.38095238095238093,
-    "6": 0.375
+   "next": {
+    "register": 0.496,
+    "oracle_slot": 0.5546666666666666
    },
-   "iterated, register": {
-    "1": 0.6739130434782609,
-    "2": 0.021739130434782608,
-    "3": 0.0,
-    "4": 0.0,
-    "5": 0.0,
-    "6": 0.0
-   },
-   "tasks": 263
+   "opposite": {
+    "register": 0.5173333333333333,
+    "oracle_slot": 0.6186666666666667
+   }
   }
  },
- "counting": {
-  "one pass (prompting)": {
-   "1": 0.0,
-   "2": 0.0,
-   "3": 0.0,
-   "4": 0.0,
-   "5": 0.0,
-   "6": 0.0
+ "register trained for use": {
+  "episodes": 436,
+  "steps": 150,
+  "step_kept": 0,
+  "validation_by_step": [
+   [
+    0,
+    0.7111111111111111
+   ],
+   [
+    25,
+    0.6888888888888888
+   ],
+   [
+    50,
+    0.6583333333333333
+   ],
+   [
+    75,
+    0.6666666666666666
+   ],
+   [
+    100,
+    0.6611111111111111
+   ],
+   [
+    125,
+    0.6694444444444444
+   ],
+   [
+    150,
+    0.6583333333333333
+   ]
+  ],
+  "copy_through_register": 1.0,
+  "equivalence": {
+   "copy": {
+    "register": 1.0,
+    "oracle_slot": 1.0
+   },
+   "next": {
+    "register": 0.5253333333333333,
+    "oracle_slot": 0.608
+   },
+   "opposite": {
+    "register": 0.5173333333333333,
+    "oracle_slot": 0.5706666666666667
+   }
+  }
+ },
+ "runs": {
+  "ridge": {
+   "compositions": {
+    "opposite twice": {
+     "text": 0.8,
+     "register": 0.15,
+     "oracle register": 0.675,
+     "one pass (prompting the whole composition)": 1.0,
+     "examples": [
+      "big -> big",
+      "tall -> long",
+      "wide -> wide",
+      "thick -> thick"
+     ]
+    },
+    "young of female": {
+     "text": 0.6,
+     "register": 0.6,
+     "oracle register": 0.4,
+     "one pass (prompting the whole composition)": 0.8,
+     "examples": [
+      "bull -> fawn",
+      "rooster -> chick",
+      "stallion -> foal",
+      "ram -> calf"
+     ]
+    },
+    "past of opposite": {
+     "text": 0.85,
+     "register": 0.05,
+     "oracle register": 0.8,
+     "one pass (prompting the whole composition)": 0.7,
+     "examples": [
+      "buy -> sold",
+      "give -> took",
+      "win -> lost",
+      "come -> went"
+     ]
+    },
+    "opposite of past": {
+     "text": 0.7,
+     "register": 0.05,
+     "oracle register": 0.65,
+     "one pass (prompting the whole composition)": 0.6,
+     "examples": [
+      "buy -> sold",
+      "give -> taken",
+      "win -> lost",
+      "come -> went"
+     ]
+    },
+    "kind of capital": {
+     "text": 0.8936170212765957,
+     "register": 0.8297872340425532,
+     "oracle register": 0.9361702127659575,
+     "one pass (prompting the whole composition)": 1.0,
+     "examples": [
+      "France -> city",
+      "Germany -> city",
+      "Italy -> city",
+      "Spain -> city"
+     ]
+    }
+   },
+   "compositions with patches": {
+    "opposite twice": {
+     "text": 0.45,
+     "register": 0.0,
+     "oracle register": 0.375,
+     "examples": [
+      "big -> large",
+      "tall -> zor",
+      "wide -> wide",
+      "thick -> thick"
+     ]
+    },
+    "young of female": {
+     "text": 0.5,
+     "register": 0.0,
+     "oracle register": 0.1,
+     "examples": [
+      "bull -> bull",
+      "rooster -> hen",
+      "stallion -> foal",
+      "ram -> ram"
+     ]
+    },
+    "past of opposite": {
+     "text": 0.4,
+     "register": 0.0,
+     "oracle register": 0.45,
+     "examples": [
+      "buy -> sold",
+      "give -> took",
+      "win -> lost",
+      "come -> went"
+     ]
+    },
+    "opposite of past": {
+     "text": 0.15,
+     "register": 0.0,
+     "oracle register": 0.2,
+     "examples": [
+      "buy -> sold",
+      "give -> not",
+      "win -> lost",
+      "come -> not"
+     ]
+    },
+    "kind of capital": {
+     "text": 0.0,
+     "register": 0.0,
+     "oracle register": 0.06382978723404255,
+     "examples": [
+      "France -> item",
+      "Germany -> item",
+      "Italy -> name",
+      "Spain -> name"
+     ]
+    }
+   },
+   "sequences": {
+    "fit families": {
+     "one pass (prompting)": {
+      "1": 0.8333333333333334,
+      "2": 0.7916666666666666,
+      "3": 0.625,
+      "4": 0.6666666666666666,
+      "5": 0.6086956521739131,
+      "6": 0.6818181818181818
+     },
+     "iterated, text": {
+      "1": 0.9166666666666666,
+      "2": 0.75,
+      "3": 0.5833333333333334,
+      "4": 0.625,
+      "5": 0.6956521739130435,
+      "6": 0.5909090909090909
+     },
+     "iterated, register": {
+      "1": 0.9166666666666666,
+      "2": 0.0,
+      "3": 0.0,
+      "4": 0.0,
+      "5": 0.0,
+      "6": 0.0
+     },
+     "iterated, oracle register": {
+      "1": 0.75,
+      "2": 0.7916666666666666,
+      "3": 0.6666666666666666,
+      "4": 0.7083333333333334,
+      "5": 0.6521739130434783,
+      "6": 0.7272727272727273
+     },
+     "tasks": 141
+    },
+    "held-out families": {
+     "one pass (prompting)": {
+      "1": 0.5454545454545454,
+      "2": 0.22727272727272727,
+      "3": 0.19047619047619047,
+      "4": 0.25,
+      "5": 0.2631578947368421,
+      "6": 0.16666666666666666
+     },
+     "iterated, text": {
+      "1": 0.5909090909090909,
+      "2": 0.4090909090909091,
+      "3": 0.19047619047619047,
+      "4": 0.15,
+      "5": 0.15789473684210525,
+      "6": 0.1111111111111111
+     },
+     "iterated, register": {
+      "1": 0.5454545454545454,
+      "2": 0.0,
+      "3": 0.0,
+      "4": 0.0,
+      "5": 0.0,
+      "6": 0.0
+     },
+     "iterated, oracle register": {
+      "1": 0.45454545454545453,
+      "2": 0.45454545454545453,
+      "3": 0.19047619047619047,
+      "4": 0.2,
+      "5": 0.10526315789473684,
+      "6": 0.16666666666666666
+     },
+     "tasks": 122
+    }
+   },
+   "counting": {
+    "one pass (prompting)": {
+     "1": 0.2727272727272727,
+     "2": 0.6363636363636364,
+     "3": 0.23809523809523808,
+     "4": 0.1,
+     "5": 0.0,
+     "6": 0.1111111111111111
+    },
+    "loop, stop by reading": {
+     "1": 0.5909090909090909,
+     "2": 0.0,
+     "3": 0.0,
+     "4": 0.0,
+     "5": 0.0,
+     "6": 0.0
+    },
+    "never stopped (read)": 0.8524590163934426,
+    "loop, stop by latent match": {
+     "1": 0.09090909090909091,
+     "2": 0.045454545454545456,
+     "3": 0.0,
+     "4": 0.0,
+     "5": 0.0,
+     "6": 0.05555555555555555
+    },
+    "never stopped (latent)": 0.7295081967213115
+   }
   },
-  "loop until recognised (register)": {
-   "1": 0.6086956521739131,
-   "2": 0.043478260869565216,
-   "3": 0.0,
-   "4": 0.0,
-   "5": 0.0,
-   "6": 0.0
-  },
-  "never stopped": 0.844106463878327
+  "trained for use": {
+   "compositions": {
+    "opposite twice": {
+     "text": 0.775,
+     "register": 0.175,
+     "oracle register": 0.75,
+     "one pass (prompting the whole composition)": 1.0,
+     "examples": [
+      "big -> big",
+      "tall -> long",
+      "wide -> wide",
+      "thick -> thick"
+     ]
+    },
+    "young of female": {
+     "text": 0.7,
+     "register": 0.6,
+     "oracle register": 0.5,
+     "one pass (prompting the whole composition)": 0.7,
+     "examples": [
+      "bull -> calf",
+      "rooster -> chick",
+      "stallion -> foal",
+      "ram -> ram"
+     ]
+    },
+    "past of opposite": {
+     "text": 0.85,
+     "register": 0.05,
+     "oracle register": 0.8,
+     "one pass (prompting the whole composition)": 0.65,
+     "examples": [
+      "buy -> sold",
+      "give -> took",
+      "win -> lost",
+      "come -> went"
+     ]
+    },
+    "opposite of past": {
+     "text": 0.75,
+     "register": 0.0,
+     "oracle register": 0.65,
+     "one pass (prompting the whole composition)": 0.65,
+     "examples": [
+      "buy -> sold",
+      "give -> took",
+      "win -> lost",
+      "come -> went"
+     ]
+    },
+    "kind of capital": {
+     "text": 0.9148936170212766,
+     "register": 0.7659574468085106,
+     "oracle register": 0.9361702127659575,
+     "one pass (prompting the whole composition)": 1.0,
+     "examples": [
+      "France -> city",
+      "Germany -> city",
+      "Italy -> city",
+      "Spain -> city"
+     ]
+    }
+   },
+   "compositions with patches": {
+    "opposite twice": {
+     "text": 0.45,
+     "register": 0.0,
+     "oracle register": 0.375,
+     "examples": [
+      "big -> large",
+      "tall -> zor",
+      "wide -> wide",
+      "thick -> thick"
+     ]
+    },
+    "young of female": {
+     "text": 0.5,
+     "register": 0.0,
+     "oracle register": 0.1,
+     "examples": [
+      "bull -> bull",
+      "rooster -> hen",
+      "stallion -> foal",
+      "ram -> ram"
+     ]
+    },
+    "past of opposite": {
+     "text": 0.4,
+     "register": 0.0,
+     "oracle register": 0.45,
+     "examples": [
+      "buy -> sold",
+      "give -> took",
+      "win -> lost",
+      "come -> went"
+     ]
+    },
+    "opposite of past": {
+     "text": 0.15,
+     "register": 0.0,
+     "oracle register": 0.2,
+     "examples": [
+      "buy -> sold",
+      "give -> not",
+      "win -> lost",
+      "come -> not"
+     ]
+    },
+    "kind of capital": {
+     "text": 0.0,
+     "register": 0.0,
+     "oracle register": 0.06382978723404255,
+     "examples": [
+      "France -> item",
+      "Germany -> item",
+      "Italy -> name",
+      "Spain -> name"
+     ]
+    }
+   },
+   "sequences": {
+    "fit families": {
+     "iterated, register": {
+      "1": 0.75,
+      "2": 0.041666666666666664,
+      "3": 0.0,
+      "4": 0.0,
+      "5": 0.0,
+      "6": 0.0
+     },
+     "iterated, oracle register": {
+      "1": 0.875,
+      "2": 0.75,
+      "3": 0.75,
+      "4": 0.7083333333333334,
+      "5": 0.5217391304347826,
+      "6": 0.5454545454545454
+     },
+     "tasks": 141
+    },
+    "held-out families": {
+     "iterated, register": {
+      "1": 0.6818181818181818,
+      "2": 0.045454545454545456,
+      "3": 0.0,
+      "4": 0.0,
+      "5": 0.0,
+      "6": 0.0
+     },
+     "iterated, oracle register": {
+      "1": 0.6363636363636364,
+      "2": 0.3181818181818182,
+      "3": 0.23809523809523808,
+      "4": 0.35,
+      "5": 0.2631578947368421,
+      "6": 0.1111111111111111
+     },
+     "tasks": 122
+    }
+   },
+   "counting": {
+    "loop, stop by reading": {
+     "1": 0.5,
+     "2": 0.0,
+     "3": 0.0,
+     "4": 0.0,
+     "5": 0.0,
+     "6": 0.0
+    },
+    "never stopped (read)": 0.8524590163934426,
+    "loop, stop by latent match": {
+     "1": 0.09090909090909091,
+     "2": 0.045454545454545456,
+     "3": 0.047619047619047616,
+     "4": 0.0,
+     "5": 0.0,
+     "6": 0.1111111111111111
+    },
+    "never stopped (latent)": 0.7786885245901639
+   }
+  }
  },
  "compiled_next": {
   "block": 17,
@@ -195,10 +496,10 @@
    "19": 0.75,
    "20": 0.5
   },
-  "fit_items": 38,
-  "refine_step_kept": 0,
-  "unseen_text_kl": 0.021516552845820446,
-  "unseen_text_top1_unchanged": 0.9240662076256492,
+  "fit_items": 41,
+  "refine_step_kept": 150,
+  "unseen_text_kl": 0.012384091154672205,
+  "unseen_text_top1_unchanged": 0.9562567607922987,
   "fit families": {
    "no patch, text": {
     "1": 0.0,
@@ -208,23 +509,39 @@
     "5": 0.0,
     "6": 0.0
    },
+   "tasks": 141,
    "patch, iterated, text": {
-    "1": 0.5833333333333334,
-    "2": 0.5,
-    "3": 0.4166666666666667,
-    "4": 0.4166666666666667,
-    "5": 0.43478260869565216,
-    "6": 0.36363636363636365
+    "1": 0.875,
+    "2": 0.8333333333333334,
+    "3": 0.6666666666666666,
+    "4": 0.625,
+    "5": 0.6086956521739131,
+    "6": 0.5454545454545454
    },
-   "patch, iterated, register": {
-    "1": 0.5833333333333334,
+   "patch, iterated, oracle register": {
+    "1": 0.875,
+    "2": 0.5416666666666666,
+    "3": 0.25,
+    "4": 0.16666666666666666,
+    "5": 0.13043478260869565,
+    "6": 0.09090909090909091
+   },
+   "patch, iterated, register (ridge)": {
+    "1": 0.875,
     "2": 0.0,
     "3": 0.0,
     "4": 0.0,
     "5": 0.0,
     "6": 0.0
    },
-   "tasks": 141
+   "patch, iterated, register (trained for use)": {
+    "1": 0.875,
+    "2": 0.0,
+    "3": 0.0,
+    "4": 0.0,
+    "5": 0.0,
+    "6": 0.0
+   }
   },
   "test families": {
    "no patch, text": {
@@ -235,6 +552,7 @@
     "5": 0.0,
     "6": 0.0
    },
+   "tasks": 98,
    "patch, iterated, text": {
     "1": 0.0,
     "2": 0.0,
@@ -243,7 +561,7 @@
     "5": 0.0,
     "6": 0.0
    },
-   "patch, iterated, register": {
+   "patch, iterated, oracle register": {
     "1": 0.0,
     "2": 0.0,
     "3": 0.0,
@@ -251,14 +569,29 @@
     "5": 0.0,
     "6": 0.0
    },
-   "tasks": 98
+   "patch, iterated, register (ridge)": {
+    "1": 0.0,
+    "2": 0.0,
+    "3": 0.0,
+    "4": 0.0,
+    "5": 0.0,
+    "6": 0.0
+   },
+   "patch, iterated, register (trained for use)": {
+    "1": 0.0,
+    "2": 0.0,
+    "3": 0.0,
+    "4": 0.0,
+    "5": 0.0,
+    "6": 0.0
+   }
   }
  },
- "minutes": 21.7,
+ "minutes": 21.3,
  "settings": {
   "model": "Qwen/Qwen3-1.7B",
   "revision": "70d244cc86ccca08cf5af4e1e306ecf908b1ad5e",
-  "library": "d:\\anttiluode\\ProceduralAImemory\\runs\\20261218-083409\\library.npz",
+  "library": "runs/20261218-083409/library.npz",
   "texts": "d:\\anttiluode\\ProceduralAImemory\\runs\\20261218-083409\\texts.json",
   "vocab": 3000,
   "lams": [
@@ -272,6 +605,10 @@
   "refine": 300,
   "gen_tokens": 48,
   "no_compile": false,
+  "use_steps": 150,
+  "use_lr": 0.05,
+  "use_copy": 400,
+  "use_val": 120,
   "seed": 0,
   "tiny": false,
   "out": "d:\\anttiluode\\ProceduralAImemory\\runs"
