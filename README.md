@@ -1,16 +1,67 @@
 # ProceduralAImemory
 
-**Status: written by Claude (Opus 5.5) and tested only on a random tiny model (the plumbing). It has not run on Qwen
-yet. There are no results here yet.**
-
 ```
 python3.13 -m pip install -r requirements.txt
-python3.13 run_all.py
+python3.13 run_all.py                                             everything (about 35 min + the register training)
+python3.13 procedures.py --library runs/<time>/library.npz        only the machine, reusing a compiler run
 ```
 
-One command, Qwen3-1.7B (the pinned checkpoint the other repos use), float32 on a 12 GB card. Everything goes to one
-`runs/<time>/` folder: `report.txt` (compiler), `procedures.txt` (the machine), the `.json` files behind them,
-`library.npz` and `texts.json`.
+## First run (Dec 18 2026, `runs/20261218-083409`): what it showed
+
+**Compiler (12.2 min).**
+
+| | KL per token, unseen text | top token unchanged | facts (0.80 before) | worst wrong cue |
+| --- | --- | --- | --- | --- |
+| narrow (v2) | 0.29 | 0.774 | 0.67 | 0.24 |
+| wide | 0.14 | 0.841 | 0.73 | 0.29 |
+| wide + null-space | 0.14 | 0.841 | 0.73 | 0.29 |
+| LoRA | 0.0054 | 0.974 | 0.80 | 0.90 |
+
+* **Wide protection halved the leak but did not close it.** It also cost cued hits: capital fell from 0.86 to 0.52.
+  Refining kept step 0 (the closed form) in every wide block.
+* **The null-space changed nothing.** Ridge over 3,400 background rows had already pushed the detectors off the top
+  directions.
+* **LoRA is still quiet but cue-blind.** It never saw a wrong-cue frame as a negative.
+
+**The register is decodable but not usable.** Ridge from block 20 to the slot at block 8 lets a held-out word survive
+a copy frame 100% of the time. That test turned out too easy: every block and every ridge strength scored about 1.00.
+Used for real work, it fails:
+
+| | text | register | oracle register (the word's true state in the slot) |
+| --- | --- | --- | --- |
+| opposite twice | 0.78 | 0.65 | 0.82 |
+| young of female | 0.80 | 0.30 | 0.70 |
+| past of opposite | 0.90 | **0.05** | 0.75 |
+| opposite of past | 0.70 | 0.40 | 0.60 |
+| kind of capital | 0.91 | 1.00 | 0.94 (constant answer: not evidence) |
+
+* **next, iterated:**
+  * text: 0.74 → 0.65 → 0.53 → 0.48 → 0.38 → 0.38 at k = 1..6. That is better than independent compounding
+    (0.74⁶ ≈ 0.16), but correlated errors could also explain it.
+  * register: 0.67 at k=1, then 0.02 as soon as the register is used.
+* **Compiled next (plunk):** about 0.58 on its own families. On letters, planets and notes it scored 0: it did not
+  generalise.
+* **Bug.** The one-pass prompting baselines in sections 3 and 4 had a slot token (" thing") appended after
+  "Answer:" and "Steps:", so their 0.00s are void. Gemini found it, ChatGPT confirmed it.
+* **Contamination.** The register had been fitted partly on relation answers that are also used in the tests
+  (ChatGPT's catch).
+
+## What changed after it (this code)
+
+* **The one-pass baselines are fixed.**
+* **The register is clean.** The ridge register is fitted on copying only, with nouns that appear in no test. Test
+  nouns are a third split it never touches.
+* **Computational equivalence is measured.** For held-out nouns: under copy, next and opposite, does the register give
+  the same next token as the word itself? The same is measured for the oracle slot. Reading a representation and
+  computing with it are scored separately.
+* **A register trained for use.** R is fitted again by gradient through the frozen model, so that the next-token
+  distribution after the register matches the one after the word, under copy, next and opposite. Episodes are copying
+  fit nouns and next on days, months, numbers and ordinals. It is stopped on validation nouns and scored on test nouns
+  and held-out sequences. Both registers run the whole suite.
+* **An oracle register in the iterations,** which separates the register's loss from the slot's.
+* **Sequences reported separately** for fit families and held-out ones (seasons, letters, planets, notes).
+* **A latent stop.** Counting can stop when the target is the nearest of the sequence's own words to the register,
+  not only when the model's top token reads it. ChatGPT noted that the old stop rule was lexical.
 
 ## What this is about
 

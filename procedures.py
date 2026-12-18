@@ -78,7 +78,7 @@ class Machine:
         return self.ids(before, f"\n{cue}:", word)
 
     @torch.no_grad()
-    def run(self, rows, writes=None, read=(), batch=32, lib=None):
+    def run(self, rows, writes=None, read=(), batch=32, lib=None, keep=0):
         """rows: list of (ids, slot). writes: list of raw vectors (or None) for the slots, written after block
         self.read. -> dict(top [n], tops, states {layer: [n, d]} at the last position)."""
         lm = self.lm
@@ -86,6 +86,8 @@ class Machine:
         top = np.zeros(n, np.int64)
         tops = [None] * n
         states = {l: np.zeros((n, lm.d), np.float32) for l in read}
+        keep_ids = np.zeros((n, keep), np.int64)
+        keep_lp = np.zeros((n, keep), np.float32)
         by = {}
         for i, (ids, _) in enumerate(rows):
             by.setdefault(len(ids), []).append(i)
@@ -114,6 +116,9 @@ class Machine:
                         h = lm.model.model(input_ids=x, use_cache=False).last_hidden_state[:, -1]
                         lp = torch.log_softmax(lm.model.lm_head(h).float(), -1)
                         v, ix = lp.topk(3, -1)
+                        if keep:
+                            kv, ki = lp.topk(keep, -1)
+                            keep_ids[part], keep_lp[part] = ki.cpu().numpy(), kv.cpu().numpy()
                         for j, i in enumerate(part):
                             top[i] = int(ix[j, 0])
                             tops[i] = [(lm.word(t).strip(), round(float(np.exp(p)), 3))
@@ -124,7 +129,7 @@ class Machine:
             for h in hooks:
                 h.remove()
             cur.clear()
-        return dict(top=top, tops=tops, states=states)
+        return dict(top=top, tops=tops, states=states, keep_ids=keep_ids, keep_lp=keep_lp)
 
     @torch.no_grad()
     def decode(self, rows, n=4, lib=None):
@@ -162,68 +167,177 @@ class Machine:
         return [(w, w) for w in self.rng.choice(pool, size=k, replace=False)]
 
     def fit_register(self):
+        """R: ridge from the answer state at a late block to the word's state in a slot at block 8, fitted ONLY on
+        copying nouns that appear in no test (no sequence item, no relation word, no composition word)."""
         lm, a = self.lm, self.a
         with open(os.path.join(HERE, "data", "words.json"), encoding="utf-8") as f:
             words = json.load(f)["w"]
-        self.vocab = [w for w in words if w.isalpha()][:a.vocab]
+        banned = {w.lower() for fam in Dt.SEQUENCES.values() for w in fam[0]}
+        banned |= {w.lower() for pairs in Dt.R.values() for x, y, _ in pairs for w in (x, y)}
+        banned |= {w.lower() for c in Dt.COMPOSITES.values() for x, acc in c["items"] for w in [x] + acc}
+        self.vocab = [w for w in words if w.isalpha() and w.lower() not in banned][:a.vocab]
         perm = self.rng.permutation(len(self.vocab))
-        nv = max(len(perm) // 8, 8)
-        val, fit = [self.vocab[i] for i in perm[:nv]], [self.vocab[i] for i in perm[nv:]]
+        n8 = max(len(perm) // 8, 8)
+        self.test_words = [self.vocab[i] for i in perm[:n8]]
+        self.val_words = [self.vocab[i] for i in perm[n8:2 * n8]]
+        self.fit_words = [self.vocab[i] for i in perm[2 * n8:]]
         cands = sorted({lm.n - 1, lm.n - 4, lm.n - 8} - {l for l in range(self.read + 1)})
         src = {}
-        for name, ws in (("fit", fit), ("val", val)):
+        for name, ws in (("fit", self.fit_words), ("val", self.val_words), ("test", self.test_words)):
             rows = [self.op_frame("same", self.copy_demos({w}), w) for w in ws]
             r = self.run(rows, read=cands)
             ok = np.array([self.hit(t, [w]) for t, w in zip(r["top"], ws)])
             src[name] = (ws, r["states"], ok)
-        # answers of the operations themselves, so R learns more than copying
-        extra_w, extra_s = [], {l: [] for l in cands}
-        for rel, pairs in Dt.R.items():
-            rows, ans = [], []
-            for x, y, _ in pairs:
-                demos = [(p, q) for p, q, _ in pairs if p != x][:5]
-                rows.append(self.op_frame(Dt.CUES[rel], demos, x))
-                ans.append(y)
-            r = self.run(rows, read=cands)
-            for k, (t, y) in enumerate(zip(r["top"], ans)):
-                if self.hit(t, [y]) and len(y.split()) == 1:
-                    extra_w.append(y)
-                    for l in cands:
-                        extra_s[l].append(r["states"][l][k])
+        self.copy_src = src
         fw, fs, fok = src["fit"]
         if fok.sum() < 50:                        # a model that cannot copy (the tiny test model): use every word
             say("WARNING: fewer than 50 words were copied correctly; fitting the register on all of them")
             fok = np.ones_like(fok)
-        Ytrain = self.word_states([w for w, o in zip(fw, fok) if o] + extra_w)
-        vw, vs, vok = src["val"]
-        best = None
-        table = {}
+        Ytrain = self.word_states([w for w, o in zip(fw, fok) if o])
+        vw, vs, _ = src["val"]
+        best, table = None, {}
         for l in cands:
-            Xtrain = np.concatenate([fs[l][fok]] + ([np.stack(extra_s[l])] if extra_w else []))
             for lam in a.lams:
-                W, xm, ym = ridge(Xtrain, Ytrain, lam)
-                Rv = (vs[l] - xm) @ W + ym
-                acc = self.copy_fidelity(vw, Rv)
+                W, xm, ym = ridge(fs[l][fok], Ytrain, lam)
+                acc = self.copy_fidelity(vw, (vs[l] - xm) @ W + ym)
                 table[f"{l}/{lam}"] = acc
                 if best is None or acc > best[0]:
                     best = (acc, l, lam, W, xm, ym)
-        acc, l, lam, W, xm, ym = best
+        _, l, lam, W, xm, ym = best
         self.R = (l, W.astype(np.float32), xm.astype(np.float32), ym.astype(np.float32))
-        oracle = self.copy_fidelity(vw, self.word_states(vw))
-        text = float(np.mean(vok))
-        self.res["register"] = dict(source_block=l, ridge=lam, trained_on=int(len(Ytrain)), validation_words=len(vw),
-                                    copy_through_register=acc, copy_through_oracle_slot=oracle, copy_as_text=text,
-                                    table=table)
-        say(f"register: block {l} -> slot at block {self.read}; a held-out word survives the trip {acc:.2f} "
-            f"(true state in the slot {oracle:.2f}, as text {text:.2f})")
+        self.registers = {"ridge": self.R}
+        tw, ts, tok = src["test"]
+        rec = dict(source_block=l, ridge=lam, trained_on=int(len(Ytrain)), test_words=len(tw),
+                   copy_through_register=self.copy_fidelity(tw, self.to_register(ts[l])),
+                   copy_through_oracle_slot=self.copy_fidelity(tw, self.word_states(tw)),
+                   copy_as_text=float(np.mean(tok)), table=table)
+        rec["equivalence"] = self.equivalence(tw, ts[l])
+        self.res["register"] = rec
+        say(f"register (ridge): block {l} -> slot at block {self.read}; copy {rec['copy_through_register']:.2f} "
+            f"(oracle slot {rec['copy_through_oracle_slot']:.2f}, text {rec['copy_as_text']:.2f}); "
+            f"same next token as text under other operations: {rec['equivalence']}")
+
+    # ------------------------------------------------------------------ computational equivalence
+    def probes(self):
+        """Operations used to ask whether a state BEHAVES like its word: copy, next, opposite."""
+        nd = self.next_demos("none")
+        return {"copy": ("same", lambda w: self.copy_demos({w})), "next": (Dt.NEXT_CUE, nd),
+                "opposite": (Dt.CUES["opposite"], self.rel_demos("opposite"))}
+
+    def probe_rows(self, words):
+        """For each word and probe: (text frame, slot frame) with the same examples."""
+        out = []
+        for w in words:
+            for name, (cue, dfn) in self.probes().items():
+                d = dfn(w)
+                out.append((name, self.op_frame(cue, d, w), self.op_frame(cue, d, None)))
+        return out
+
+    def equivalence(self, words, src_states, R=None):
+        """How often the next token after the register equals the next token after the word itself, per probe,
+        and the same for the word's true state written in the slot."""
+        R = R or self.R
+        regs = self.to_register(src_states, R)
+        pr = self.probe_rows(words)
+        P = len(self.probes())
+        txt = self.run([t for _, t, _ in pr])["top"]
+        reg = self.run([s for _, _, s in pr], writes=[regs[k // P] for k in range(len(pr))])["top"]
+        orc = self.run([s for _, _, s in pr], writes=[v for v in self.word_states([words[k // P] for k in range(len(pr))])])["top"]
+        out = {}
+        for name in self.probes():
+            ix = [k for k, (n, _, _) in enumerate(pr) if n == name]
+            out[name] = dict(register=float(np.mean(txt[ix] == reg[ix])), oracle_slot=float(np.mean(txt[ix] == orc[ix])))
+        return out
+
+    def train_for_use(self):
+        """Fit R again, this time so that the register BEHAVES like the word: the next-token distribution after the
+        register, under copy / next / opposite, should match the one after the word as text. Gradient through the
+        frozen model into R only. Episodes: copying fit nouns and next on the fit sequences (days, months, numbers,
+        ordinals). Stopped on validation nouns and seasons. Scored on test nouns and held-out sequences."""
+        lm, a = self.lm, self.a
+        l, W0, xm, ym0 = self.registers["ridge"]
+        eps = []                                  # (source state, word)
+        fw, fs, fok = self.copy_src["fit"]
+        for k in self.rng.permutation(len(fw))[:a.use_copy]:
+            if fok[k] or self.a.tiny:
+                eps.append((fs[l][k], fw[k]))
+        for fam in Dt.SEQ_FIT:
+            items, _ = Dt.SEQUENCES[fam]
+            pairs = [(x, Dt.step(fam, x, 1)) for x in items if Dt.step(fam, x, 1)]
+            r = self.run([self.op_frame(Dt.NEXT_CUE, self.next_demos(fam)(x), x) for x, _ in pairs], read=[l])
+            for k, (x, y) in enumerate(pairs):
+                if self.hit(r["top"][k], [y]) or self.a.tiny:
+                    eps.append((r["states"][l][k], y))
+        pr = self.probe_rows([w for _, w in eps])
+        P = len(self.probes())
+        K = 64
+        tgt = self.run([t for _, t, _ in pr], keep=K)
+        dev = lm.dev
+        W = torch.nn.Parameter(torch.as_tensor(W0, device=dev).clone())
+        c = torch.nn.Parameter(torch.as_tensor(ym0, device=dev).clone())
+        xm_t = torch.as_tensor(xm, device=dev)
+        H = torch.as_tensor(np.stack([h for h, _ in eps]), device=dev)
+        opt = torch.optim.Adam([{"params": [W], "lr": a.use_lr * float(W.detach().abs().mean())},
+                                {"params": [c], "lr": a.use_lr * float(c.detach().abs().mean())}])
+        lm.model.requires_grad_(False)
+        vw, vs, _ = self.copy_src["val"]
+        val_words, val_src = list(vw[:a.use_val]), vs[l][:a.use_val]
+
+        def score():
+            R = (l, W.detach().cpu().numpy(), xm, c.detach().cpu().numpy())
+            e = self.equivalence(val_words, val_src, R)
+            return float(np.mean([v["register"] for v in e.values()])), R
+        best, trace = None, []
+        every = max(a.use_steps // 6, 1)
+        cur = {}
+
+        def write(m, i, o):
+            h = _hs(o).clone()
+            h[0, cur["pos"]] = cur["v"].to(h.dtype)
+            return (h,) + tuple(o[1:]) if isinstance(o, tuple) else h
+        for step in range(a.use_steps + 1):
+            if step % every == 0 or step == a.use_steps:
+                v, R = score()
+                trace.append((step, v))
+                if best is None or v > best[0] + 1e-9:
+                    best = (v, step, R)
+            if step == a.use_steps:
+                break
+            hk = lm.layers[self.read].register_forward_hook(write)
+            try:
+                with torch.enable_grad():
+                    loss = 0.0
+                    pick = self.rng.choice(len(pr), size=min(16, len(pr)), replace=False)
+                    for k in pick:
+                        ids, pos = pr[k][2]
+                        cur["pos"] = pos
+                        cur["v"] = (H[k // P] - xm_t) @ W + c
+                        h = lm.model.model(input_ids=torch.tensor([ids], device=dev), use_cache=False).last_hidden_state[0, -1]
+                        lp = torch.log_softmax(lm.model.lm_head(h).float(), -1)
+                        ti = torch.as_tensor(tgt["keep_ids"][k], device=dev)
+                        tp = torch.softmax(torch.as_tensor(tgt["keep_lp"][k], device=dev), -1)
+                        loss = loss - (tp * lp[ti]).sum() / len(pick)
+                    opt.zero_grad()
+                    loss.backward()
+                    opt.step()
+            finally:
+                hk.remove()
+        self.registers["trained for use"] = best[2]
+        tw, ts, _ = self.copy_src["test"]
+        rec = dict(episodes=len(eps), steps=a.use_steps, step_kept=best[1], validation_by_step=trace,
+                   copy_through_register=self.copy_fidelity(tw, self.to_register(ts[l], best[2])),
+                   equivalence=self.equivalence(tw, ts[l], best[2]))
+        self.res["register trained for use"] = rec
+        say(f"register trained for use: validation agreement {trace[0][1]:.2f} -> {best[0]:.2f} (step {best[1]}); "
+            f"test copy {rec['copy_through_register']:.2f}; same next token as text: {rec['equivalence']}")
 
     def copy_fidelity(self, words, vecs):
         rows = [self.op_frame("same", self.copy_demos({w}), None) for w in words]
         r = self.run(rows, writes=list(vecs))
         return float(np.mean([self.hit(t, [w]) for t, w in zip(r["top"], words)]))
 
-    def to_register(self, states):
-        l, W, xm, ym = self.R
+    def to_register(self, states, R=None):
+        l, W, xm, ym = R or self.R
         return (states - xm) @ W + ym
 
     # ------------------------------------------------------------------ steps of a procedure
@@ -322,41 +436,50 @@ class Machine:
                     tasks.append((fam, str(s), k, Dt.step(fam, str(s), k)))
         return tasks
 
-    def iterate(self, tasks, lib=None, cue=None, demos=True):
-        """Apply next k times. -> {method: correct [n]} for text and register, and the register's reading per step."""
+    def iterate(self, tasks, lib=None, cue=None, demos=True, text=True):
+        """Apply next k times. -> {method: correct [n]}:
+            text            the decoded word fed back each step
+            register        the late state carried by R into the next slot; no word anywhere after step 1
+            oracle register the step's top token, written into the next slot as that word's true state"""
         cue = cue or Dt.NEXT_CUE
         kmax = max(t[2] for t in tasks)
         dfn = {fam: (self.next_demos(fam) if demos else (lambda w: [])) for fam in Dt.SEQUENCES}
-        # text: the decoded word fed back
-        cur = [t[1] for t in tasks]
-        text_final = [None] * len(tasks)
-        for s in range(1, kmax + 1):
-            live = [i for i, t in enumerate(tasks) if t[2] >= s]
-            rows = [self.op_frame(cue, dfn[tasks[i][0]](cur[i]), cur[i]) for i in live]
-            words = self.decode(rows, lib=lib)
-            r = self.run(rows, lib=lib)
-            for j, i in enumerate(live):
-                cur[i] = words[j] or "thing"
-                if tasks[i][2] == s:
-                    text_final[i] = r["top"][j]
-        # register: states only after the first step
-        reg_final = [None] * len(tasks)
-        reg = None
-        for s in range(1, kmax + 1):
-            live = [i for i, t in enumerate(tasks) if t[2] >= s]
-            if s == 1:
-                rows = [self.op_frame(cue, dfn[tasks[i][0]](tasks[i][1]), tasks[i][1]) for i in live]
-                r = self.run(rows, read=[self.R[0]], lib=lib)
-                reg = {i: r["states"][self.R[0]][j] for j, i in enumerate(live)}
-            else:
-                rows = [self.op_frame(cue, dfn[tasks[i][0]](tasks[i][1]), None) for i in live]
-                r = self.run(rows, writes=[self.to_register(reg[i][None])[0] for i in live], read=[self.R[0]], lib=lib)
-                reg = {i: r["states"][self.R[0]][j] for j, i in enumerate(live)}
-            for j, i in enumerate(live):
-                if tasks[i][2] == s:
-                    reg_final[i] = r["top"][j]
-        return dict(text=np.array([self.hit(t, [x[3]]) for t, x in zip(text_final, tasks)]),
-                    register=np.array([self.hit(t, [x[3]]) for t, x in zip(reg_final, tasks)]))
+        out = {}
+        if text:
+            cur = [t[1] for t in tasks]
+            final = [None] * len(tasks)
+            for s in range(1, kmax + 1):
+                live = [i for i, t in enumerate(tasks) if t[2] >= s]
+                rows = [self.op_frame(cue, dfn[tasks[i][0]](cur[i]), cur[i]) for i in live]
+                words = self.decode(rows, lib=lib)
+                r = self.run(rows, lib=lib)
+                for j, i in enumerate(live):
+                    cur[i] = words[j] or "thing"
+                    if tasks[i][2] == s:
+                        final[i] = r["top"][j]
+            out["text"] = np.array([self.hit(t, [x[3]]) for t, x in zip(final, tasks)])
+        for mode in ("register", "oracle register"):
+            final = [None] * len(tasks)
+            carry = {}
+            for s in range(1, kmax + 1):
+                live = [i for i, t in enumerate(tasks) if t[2] >= s]
+                if s == 1:
+                    rows = [self.op_frame(cue, dfn[tasks[i][0]](tasks[i][1]), tasks[i][1]) for i in live]
+                    r = self.run(rows, read=[self.R[0]], lib=lib)
+                else:
+                    rows = [self.op_frame(cue, dfn[tasks[i][0]](tasks[i][1]), None) for i in live]
+                    if mode == "register":
+                        w = [self.to_register(carry[i][None])[0] for i in live]
+                    else:
+                        w = list(self.word_states([carry[i] for i in live]))
+                    r = self.run(rows, writes=w, read=[self.R[0]], lib=lib)
+                for j, i in enumerate(live):
+                    carry[i] = r["states"][self.R[0]][j] if mode == "register" else \
+                        (self.lm.word(r["top"][j]).strip() or "thing")
+                    if tasks[i][2] == s:
+                        final[i] = r["top"][j]
+            out[mode] = np.array([self.hit(t, [x[3]]) for t, x in zip(final, tasks)])
+        return out
 
     def one_pass(self, tasks):
         rows = []
@@ -368,7 +491,7 @@ class Machine:
                 a2 = Dt.step(fam, s2, k2)
                 if a2 and (s2, k2) != (s, k):
                     demos.append(f"Start: {s2}\nSteps: {k2}\nAnswer: {a2}\n\n")
-            rows.append(self.ids("".join(demos) + f"Start: {s}\nSteps: {k}\nAnswer:", "", None)[0])
+            rows.append(self.lm.enc("".join(demos) + f"Start: {s}\nSteps: {k}\nAnswer:"))
         r = self.run([(x, None) for x in rows])
         return np.array([self.hit(t, [x[3]]) for t, x in zip(r["top"], tasks)])
 
@@ -376,60 +499,75 @@ class Machine:
         ks = sorted({t[2] for t in tasks})
         return {str(k): float(np.mean([h for t, h in zip(tasks, hits) if t[2] == k])) for k in ks}
 
-    def sequences(self):
+    def sequences(self, text=True):
+        """next applied k times, on the sequences R was trained on (for the use-trained R) and on held-out ones."""
         a = self.a
         res = {}
-        for split, fams in (("all families", list(Dt.SEQUENCES)),):
+        for split, fams in (("fit families", Dt.SEQ_FIT), ("held-out families", Dt.SEQ_VAL + Dt.SEQ_TEST)):
             tasks = self.seq_tasks(fams, a.kmax)
-            it = self.iterate(tasks)
-            op = self.one_pass(tasks)
-            res[split] = {m: self.by_k(tasks, h) for m, h in (("one pass (prompting)", op), ("iterated, text", it["text"]),
-                                                              ("iterated, register", it["register"]))}
+            it = self.iterate(tasks, text=text)
+            ms = {}
+            if text:
+                ms["one pass (prompting)"] = self.one_pass(tasks)
+            ms.update({f"iterated, {k}": v for k, v in it.items()})
+            res[split] = {m: self.by_k(tasks, h) for m, h in ms.items()}
             res[split]["tasks"] = len(tasks)
-            for m in ("one pass (prompting)", "iterated, text", "iterated, register"):
-                say(f"  next x k, {m:22s} " + " ".join(f"k{k}:{v:.2f}" for k, v in res[split][m].items()))
-        self.res["sequences"] = res
-        self.res["counting"] = self.counting()
+            for m in ms:
+                say(f"  [{split}] next x k, {m:26s} " + " ".join(f"k{k}:{v:.2f}" for k, v in res[split][m].items()))
+        return res
 
-    def counting(self):
-        """How many steps from a to b: iterate next through the register until the model reads b, and count."""
+    def counting(self, prompt=True):
+        """How many steps from a to b, on held-out sequences. The loop applies next through the register and stops
+            by reading: when the model's top token is b
+            latently:   when, among the sequence's own words, b's slot state is the nearest to the register (cosine)
+        and reports the count. Against one pass of prompting."""
         a = self.a
-        tasks = [t for t in self.seq_tasks(list(Dt.SEQUENCES), a.kmax)]
+        fams = Dt.SEQ_VAL + Dt.SEQ_TEST
+        tasks = self.seq_tasks(fams, a.kmax)
         dfn = {fam: self.next_demos(fam) for fam in Dt.SEQUENCES}
-        count = [None] * len(tasks)
-        reg = None
+        fam_states = {f: (Dt.SEQUENCES[f][0], self.word_states(Dt.SEQUENCES[f][0])) for f in fams}
+        count = {"read": [None] * len(tasks), "latent": [None] * len(tasks)}
+        reg = {}
         for s in range(1, a.kmax + 3):
-            live = [i for i in range(len(tasks)) if count[i] is None]
-            if not live:
-                break
+            live = list(range(len(tasks)))
             if s == 1:
                 rows = [self.op_frame(Dt.NEXT_CUE, dfn[tasks[i][0]](tasks[i][1]), tasks[i][1]) for i in live]
                 r = self.run(rows, read=[self.R[0]])
             else:
                 rows = [self.op_frame(Dt.NEXT_CUE, dfn[tasks[i][0]](tasks[i][1]), None) for i in live]
                 r = self.run(rows, writes=[self.to_register(reg[i][None])[0] for i in live], read=[self.R[0]])
-            reg = dict(reg or {})
             for j, i in enumerate(live):
                 reg[i] = r["states"][self.R[0]][j]
-                if self.hit(r["top"][j], [tasks[i][3]]):
-                    count[i] = s
-        loop = np.array([c == t[2] for c, t in zip(count, tasks)])
-        rows = []
-        for fam, s, k, b in tasks:
-            items, _ = Dt.SEQUENCES[fam]
-            demos = []
-            while len(demos) < 4:
-                s2, k2 = str(self.rng.choice(items)), int(self.rng.integers(1, 7))
-                b2 = Dt.step(fam, s2, k2)
-                if b2 and (s2, k2) != (s, k):
-                    demos.append(f"From: {s2}\nTo: {b2}\nSteps: {NUMBER_WORDS[k2]}\n\n")
-            rows.append((self.ids("".join(demos) + f"From: {s}\nTo: {b}\nSteps:", "", None)[0], None))
-        r = self.run(rows)
-        one = np.array([self.hit(t, [NUMBER_WORDS[x[2]]]) for t, x in zip(r["top"], tasks)])
-        res = {"one pass (prompting)": self.by_k(tasks, one), "loop until recognised (register)": self.by_k(tasks, loop),
-               "never stopped": float(np.mean([c is None for c in count]))}
-        for m in ("one pass (prompting)", "loop until recognised (register)"):
-            say(f"  count a->b, {m:32s} " + " ".join(f"k{k}:{v:.2f}" for k, v in res[m].items()))
+                fam, b = tasks[i][0], tasks[i][3]
+                if count["read"][i] is None and self.hit(r["top"][j], [b]):
+                    count["read"][i] = s
+                if count["latent"][i] is None:
+                    words, S = fam_states[fam]
+                    v = self.to_register(reg[i][None])[0]
+                    cos = S @ v / (np.linalg.norm(S, axis=1) * np.linalg.norm(v) + 1e-9)
+                    if words[int(np.argmax(cos))] == b:
+                        count["latent"][i] = s
+        res = {}
+        if prompt:
+            rows = []
+            for fam, s, k, b in tasks:
+                items, _ = Dt.SEQUENCES[fam]
+                demos = []
+                while len(demos) < 4:
+                    s2, k2 = str(self.rng.choice(items)), int(self.rng.integers(1, 7))
+                    b2 = Dt.step(fam, s2, k2)
+                    if b2 and (s2, k2) != (s, k):
+                        demos.append(f"From: {s2}\nTo: {b2}\nSteps: {NUMBER_WORDS[k2]}\n\n")
+                rows.append((self.lm.enc("".join(demos) + f"From: {s}\nTo: {b}\nSteps:"), None))
+            r = self.run(rows)
+            res["one pass (prompting)"] = self.by_k(tasks, [self.hit(t, [NUMBER_WORDS[x[2]]]) for t, x in zip(r["top"], tasks)])
+        for how in ("read", "latent"):
+            res[f"loop, stop by {'reading' if how == 'read' else 'latent match'}"] = \
+                self.by_k(tasks, [c == t[2] for c, t in zip(count[how], tasks)])
+            res[f"never stopped ({how})"] = float(np.mean([c is None for c in count[how]]))
+        for m, v in res.items():
+            if isinstance(v, dict):
+                say(f"  count a->b, {m:30s} " + " ".join(f"k{k}:{x:.2f}" for k, x in v.items()))
         return res
 
     # ------------------------------------------------------------------ compiled next ("plunk")
@@ -480,12 +618,18 @@ class Machine:
         for split, fams in (("fit families", Dt.SEQ_FIT), ("test families", Dt.SEQ_TEST)):
             tasks = self.seq_tasks(fams, a.kmax)
             before = self.iterate(tasks, cue=cue, demos=False)
-            it = self.iterate(tasks, lib=self.next_lib, cue=cue, demos=False)
-            rec[split] = {"no patch, text": self.by_k(tasks, before["text"]),
-                          "patch, iterated, text": self.by_k(tasks, it["text"]),
-                          "patch, iterated, register": self.by_k(tasks, it["register"]), "tasks": len(tasks)}
-            for m in ("no patch, text", "patch, iterated, text", "patch, iterated, register"):
-                say(f"  [{split}] {m:26s} " + " ".join(f"k{k}:{v:.2f}" for k, v in rec[split][m].items()))
+            rec[split] = {"no patch, text": self.by_k(tasks, before["text"]), "tasks": len(tasks)}
+            for n, (tag, R) in enumerate(self.registers.items()):
+                self.R = R
+                it = self.iterate(tasks, lib=self.next_lib, cue=cue, demos=False, text=(n == 0))
+                if n == 0:
+                    rec[split]["patch, iterated, text"] = self.by_k(tasks, it["text"])
+                    rec[split]["patch, iterated, oracle register"] = self.by_k(tasks, it["oracle register"])
+                rec[split][f"patch, iterated, register ({tag})"] = self.by_k(tasks, it["register"])
+            for m, v in rec[split].items():
+                if isinstance(v, dict):
+                    say(f"  [{split}] {m:40s} " + " ".join(f"k{k}:{x:.2f}" for k, x in v.items()))
+        self.R = self.registers["ridge"]
         self.res["compiled_next"] = rec
 
     def val_patch(self, rows, items, lib):
@@ -556,34 +700,42 @@ def ridge(X, Y, lam):
 def report(res):
     L_ = []
     r = res["register"]
-    L_ += ["1. The register (late answer state -> a word's state in a slot at block 8)",
-           f"   a held-out word survives the trip: {r['copy_through_register']:.2f}   "
-           f"(its true state written in the slot: {r['copy_through_oracle_slot']:.2f}; as text: {r['copy_as_text']:.2f})",
-           "", "2. Compositions (final answer right)",
-           "   composition          text   register  oracle-register  one pass (prompting)"]
-    for n, v in res["compositions"].items():
-        L_.append(f"   {n:20s} {v['text']:.2f}   {v['register']:.2f}      {v['oracle register']:.2f}"
-                  f"             {v.get('one pass (prompting the whole composition)', float('nan')):.2f}")
-    if "compositions with patches" in res:
-        L_.append("   with compiled patches (bare frames, no examples):")
-        for n, v in res["compositions with patches"].items():
-            L_.append(f"   {n:20s} {v['text']:.2f}   {v['register']:.2f}      {v['oracle register']:.2f}")
-    s = res["sequences"]["all families"]
-    L_ += ["", f"3. next applied k times ({s['tasks']} tasks, all 8 sequences)"]
-    for m in ("one pass (prompting)", "iterated, text", "iterated, register"):
-        L_.append(f"   {m:24s} " + " ".join(f"k{k}:{v:.2f}" for k, v in s[m].items()))
-    c = res["counting"]
-    L_ += ["", "4. How many steps from a to b"]
-    for m in ("one pass (prompting)", "loop until recognised (register)"):
-        L_.append(f"   {m:34s} " + " ".join(f"k{k}:{v:.2f}" for k, v in c[m].items()))
-    L_.append(f"   the loop never stopped on {c['never stopped']:.2f} of tasks")
+    eq = lambda e, k: " ".join(f"{n}:{v[k]:.2f}" for n, v in e.items())
+    L_ += ["1. The register (late answer state -> a word's state in a slot at block 8). Test nouns never used in fitting.",
+           f"   ridge, fitted on copying only:   copy {r['copy_through_register']:.2f}  "
+           f"(true state in slot {r['copy_through_oracle_slot']:.2f}, text {r['copy_as_text']:.2f})",
+           f"     behaves like the word (same next token as text) under   register: {eq(r['equivalence'], 'register')}",
+           f"                                                          oracle slot: {eq(r['equivalence'], 'oracle_slot')}"]
+    if "register trained for use" in res:
+        u = res["register trained for use"]
+        L_ += [f"   trained for use ({u['episodes']} episodes, kept step {u['step_kept']}):  copy {u['copy_through_register']:.2f}",
+               f"     behaves like the word under   register: {eq(u['equivalence'], 'register')}"]
+    for tag, blk in res.get("runs", {}).items():
+        L_ += ["", f"=== register: {tag} ===", "2. Compositions (final answer right)",
+               "   composition          text   register  oracle-register  one pass (prompting)"]
+        for n, v in blk["compositions"].items():
+            L_.append(f"   {n:20s} {v['text']:.2f}   {v['register']:.2f}      {v['oracle register']:.2f}"
+                      f"             {v.get('one pass (prompting the whole composition)', float('nan')):.2f}")
+        if "compositions with patches" in blk:
+            L_.append("   with compiled patches (bare frames, no examples):")
+            for n, v in blk["compositions with patches"].items():
+                L_.append(f"   {n:20s} {v['text']:.2f}   {v['register']:.2f}      {v['oracle register']:.2f}")
+        for split, sres in blk["sequences"].items():
+            L_ += ["", f"3. next applied k times, {split} ({sres['tasks']} tasks)"]
+            for m, v in sres.items():
+                if isinstance(v, dict):
+                    L_.append(f"   {m:30s} " + " ".join(f"k{k}:{x:.2f}" for k, x in v.items()))
+        L_ += ["", "4. How many steps from a to b (held-out sequences)"]
+        for m, v in blk["counting"].items():
+            L_.append(f"   {m:34s} " + (" ".join(f"k{k}:{x:.2f}" for k, x in v.items()) if isinstance(v, dict) else f"{v:.2f}"))
     if "compiled_next" in res:
         cn = res["compiled_next"]
         L_ += ["", f"5. Compiled next ('{Dt.NEXT_CUE}', block {cn['block']}, no examples in the frame); unseen-text KL "
                    f"{cn['unseen_text_kl']:.1e}, top token unchanged {cn['unseen_text_top1_unchanged']:.3f}"]
         for split in ("fit families", "test families"):
-            for m in ("no patch, text", "patch, iterated, text", "patch, iterated, register"):
-                L_.append(f"   [{split}] {m:26s} " + " ".join(f"k{k}:{v:.2f}" for k, v in cn[split][m].items()))
+            for m, v in cn[split].items():
+                if isinstance(v, dict):
+                    L_.append(f"   [{split}] {m:40s} " + " ".join(f"k{k}:{x:.2f}" for k, x in v.items()))
     return L_
 
 
@@ -601,6 +753,10 @@ def main(argv=None):
     ap.add_argument("--refine", type=int, default=300)
     ap.add_argument("--gen-tokens", type=int, default=48)
     ap.add_argument("--no-compile", action="store_true", help="skip the compiled next")
+    ap.add_argument("--use-steps", type=int, default=150, help="steps training the register for use; 0: ridge only")
+    ap.add_argument("--use-lr", type=float, default=0.05, help="relative learning rate for that")
+    ap.add_argument("--use-copy", type=int, default=400, help="copy episodes in that training")
+    ap.add_argument("--use-val", type=int, default=120, help="validation nouns for stopping it")
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--tiny", action="store_true")
     ap.add_argument("--out", default=os.path.join(HERE, "runs"))
@@ -609,6 +765,7 @@ def main(argv=None):
     if a.tiny:
         lm = L.tiny()
         a.vocab, a.per_k, a.refine, a.gen_tokens, a.lams = 300, 2, 20, 8, [1e-2]
+        a.use_steps, a.use_copy, a.use_val = 6, 20, 10
     else:
         say(f"loading {a.model} ...")
         lm = L.load(a.model, a.revision)
@@ -624,14 +781,21 @@ def main(argv=None):
             json.dump(dict(m.res, settings=vars(a)), f, indent=1, ensure_ascii=False,
                       default=lambda o: o.tolist() if hasattr(o, "tolist") else str(o))
     m.fit_register(); dump()
-    say("compositions:")
-    m.res["compositions"] = m.compositions(); dump()
-    if a.library:
-        lib, info = C.load_library(a.library)
-        m.cue_of = dict(zip(info["relations"], info["cues"]))
-        m.res["compositions with patches"] = m.compositions(lib=lib, tag="patches"); dump()
-    say("sequences:")
-    m.sequences(); dump()
+    if a.use_steps > 0:
+        m.train_for_use(); dump()
+    for n, (tag, R) in enumerate(m.registers.items()):
+        m.R = R
+        first = n == 0
+        say(f"--- with the register: {tag} ---")
+        block = m.res.setdefault("runs", {}).setdefault(tag, {})
+        block["compositions"] = m.compositions(tag=f"prompting, {tag}"); dump()
+        if a.library:
+            lib, info = C.load_library(a.library)
+            m.cue_of = dict(zip(info["relations"], info["cues"]))
+            block["compositions with patches"] = m.compositions(lib=lib, tag=f"patches, {tag}"); dump()
+        block["sequences"] = m.sequences(text=first); dump()
+        block["counting"] = m.counting(prompt=first); dump()
+    m.R = m.registers["ridge"]
     if not a.no_compile:
         m.compile_next(); dump()
     m.res["minutes"] = round((time.time() - began) / 60, 1)
